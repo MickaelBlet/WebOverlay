@@ -5,6 +5,12 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- AppImage on Linux without a usable GPU: a page with any animation (Artifactory's loading spinner, a busy button, ...) no longer keeps a CPU core at 100 % and slows down typing, scrolling and loading. The bundled Mesa had no llvmpipe (built without LLVM) and fell back to its much slower single-threaded renderer; it now bundles Mesa with llvmpipe (compositor about 100 % → 12 % of a core on a spinner). The AppImage grows by about 23 MB.
+
 ## [0.2.11] - 2026-11-24
 
 ### Fixed
