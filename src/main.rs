@@ -192,6 +192,10 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    #[cfg(target_os = "linux")]
+    if let Some(app) = &launch.app {
+        linux::set_program_name(&app.config.name);
+    }
 
     let result = tauri::Builder::default()
         .manage(header::States::default())

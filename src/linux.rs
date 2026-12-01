@@ -44,6 +44,22 @@ const SOFTWARE_DRIVERS: &[&str] = &[
     "mgag200",
 ];
 
+/// Gives the process of an app its own program name, `weboverlay-<name>`: GTK uses it as the X11
+/// `WM_CLASS` (`weboverlay-<name>`, `Weboverlay-<name>`) and as the Wayland `app_id` (no
+/// `GApplication` id: Tauri's `enable_gtk_app_id` is off), which desktop environments match
+/// against a `.desktop` file (`StartupWMClass`, or the file name on Wayland), so a shortcut of an
+/// app gets its own dock / taskbar entry and icon instead of every app being grouped under
+/// `weboverlay`. Must run before GTK is initialized: `gdk_init` derives the X11 class from it.
+/// The launcher and the editor-only process keep `weboverlay`.
+pub fn set_program_name(app: &str) {
+    gtk::glib::set_prgname(Some(program_name(app).as_str()));
+}
+
+/// Program name (X11 `WM_CLASS`, Wayland `app_id`) of the app named `app`.
+pub fn program_name(app: &str) -> String {
+    format!("weboverlay-{app}")
+}
+
 pub fn setup_env() {
     // The AppImage's own GTK cannot load the host's modules (`pk-gtk-module`,
     // `canberra-gtk-module`...): each one only prints "Failed to load module".

@@ -30,6 +30,32 @@ Hide items with `[app.header] hide`, change its colors with `color` / `text_colo
 - The site favicon (or the config `icon`) is used for the header, the window and the taskbar
   (Windows, Linux X11; Wayland uses the `.desktop` file).
 - Windows: one taskbar button per app; a pinned app relaunches with its config and its icon.
+- Linux: each app has its own window class, `weboverlay-<name>` (`name` of the config: X11
+  `WM_CLASS`, Wayland `app_id`), so a `.desktop` file can give it its own launcher, dock / taskbar
+  entry and icon (the launcher and `--edit` keep `weboverlay`).
+
+### Linux desktop shortcut
+
+Save as `~/.local/share/applications/weboverlay-<name>.desktop` (the file name matters on
+Wayland), e.g. for `name = "gmail"`:
+
+```ini
+[Desktop Entry]
+Type=Application
+Name=Gmail
+Exec=/usr/bin/weboverlay --config /home/me/.config/weboverlay/gmail.toml
+Icon=/home/me/.config/weboverlay/gmail.png
+StartupWMClass=weboverlay-gmail
+Categories=Network;
+```
+
+- `Exec`: absolute paths (AppImage: the path of the `.AppImage` file). Quote a path with spaces
+  (`--config "/home/me/My Apps/gmail.toml"`).
+- `Icon`: an image file, or an icon theme name.
+- `StartupWMClass`: `weboverlay-` + the app `name`, same case.
+
+It then shows in the applications menu and can be added to the favorites / pinned to the dock;
+the running app is grouped with it.
 
 ## Links and popups
 

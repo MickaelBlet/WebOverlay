@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Linux: each app has its own window class, `weboverlay-<name>` (X11 `WM_CLASS`, Wayland `app_id`) instead of `weboverlay` for all of them, so a `.desktop` file (`StartupWMClass=weboverlay-<name>`) gives an app its own menu entry, dock / taskbar favorite and icon. See [App window](docs/app-window.md#linux-desktop-shortcut).
+
 ### Fixed
 
 - AppImage on Linux without a usable GPU: a page with any animation (Artifactory's loading spinner, a busy button, ...) no longer keeps a CPU core at 100 % and slows down typing, scrolling and loading. The bundled Mesa had no llvmpipe (built without LLVM) and fell back to its much slower single-threaded renderer; it now bundles Mesa with llvmpipe (compositor about 100 % → 12 % of a core on a spinner). The AppImage grows by about 23 MB.
