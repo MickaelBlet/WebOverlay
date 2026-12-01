@@ -20,7 +20,14 @@ Tiles show the app `icon` from the config, else the app favicon: the last one se
 
 - **Search**: type anywhere to filter on title, app name and host; `Enter` opens the first match,
   `Esc` clears. Arrow keys move between tiles.
-- **App menu** (`⋯` on hover, right click or the menu key): `Open`, `Edit config`, `Remove from recent`.
+- **App menu** (`⋯` on hover, right click or the menu key): `Open`, `Edit config`,
+  `Create desktop shortcut` (Linux), `Remove from recent`.
+- **Create desktop shortcut** (Linux only): writes
+  `~/.local/share/applications/weboverlay-<name>.desktop`, so the app shows in the applications
+  menu and can be added to the dock favorites, grouped with its running window. Icon: the config
+  `icon`, else the site favicon. Run it again after moving the executable or the config, or
+  changing the app `title` / `icon`; delete the file to remove the shortcut. See
+  [Linux desktop shortcut](app-window.md#linux-desktop-shortcut).
 - **Configs** menu in the header: **Folder config** (`config.toml` next to the executable, when
   present), **User config** (`<config dir>/weboverlay/config.toml`) and the configs created with
   `New config…` or imported, with their path, errors (the button shows how many configs are

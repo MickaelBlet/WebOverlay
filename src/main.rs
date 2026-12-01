@@ -2,6 +2,8 @@
 
 mod config;
 mod crash;
+#[cfg(target_os = "linux")]
+mod desktop;
 mod download;
 mod editor;
 mod find;
@@ -233,6 +235,7 @@ fn main() -> ExitCode {
             launcher::launcher_import,
             launcher::launcher_forget_recent,
             launcher::launcher_forget,
+            launcher::launcher_desktop,
             launcher::launcher_window,
             download::downloads_list,
             download::downloads_action,

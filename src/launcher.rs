@@ -104,6 +104,8 @@ struct ConfigEntry {
 pub struct Sources {
     recent: Vec<RecentItem>,
     configs: Vec<ConfigEntry>,
+    /// Linux: apps can get a `.desktop` shortcut (`launcher_desktop`).
+    desktop: bool,
 }
 
 pub fn open(handle: &AppHandle) -> tauri::Result<()> {
@@ -293,7 +295,11 @@ fn sources_from(recent: Vec<RecentEntry>, locals: Vec<(&'static str, PathBuf)>) 
             }
         })
         .collect();
-    Sources { recent, configs }
+    Sources {
+        recent,
+        configs,
+        desktop: cfg!(target_os = "linux"),
+    }
 }
 
 fn sources() -> Sources {
@@ -560,6 +566,35 @@ pub fn launcher_forget(webview: Webview, config: PathBuf) -> Result<(), String> 
         return Err(format!("{} is not an added config", config.display()));
     }
     save_list(&list_path, &list)
+}
+
+/// Linux: creates (or replaces) the `.desktop` shortcut of a listed app (applications menu, dock
+/// favorites, see `desktop`). Returns its path.
+#[tauri::command]
+pub async fn launcher_desktop(
+    webview: Webview,
+    config: PathBuf,
+    app: String,
+) -> Result<PathBuf, String> {
+    check_caller(&webview)?;
+    #[cfg(target_os = "linux")]
+    {
+        tauri::async_runtime::spawn_blocking(move || {
+            if !sources().lists(&config, Some(&app)) {
+                return Err(format!("{app} is not a listed app"));
+            }
+            let loaded = Config::load(&config).map_err(|e| format!("{e:#}"))?;
+            let entry = loaded.app.as_ref().ok_or("no [app] in this config")?;
+            crate::desktop::create(&config, entry, crate::vault::basic())
+        })
+        .await
+        .map_err(|e| e.to_string())?
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (config, app);
+        Err("desktop shortcuts are Linux only".into())
+    }
 }
 
 /// Window controls of the undecorated launcher (its page draws the title bar).

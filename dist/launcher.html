@@ -436,6 +436,16 @@
     }
   }
 
+  // Linux: `.desktop` file in the applications menu (can then be added to the dock favorites).
+  async function createShortcut(item) {
+    try {
+      const path = await invoke("launcher_desktop", { config: item.config, app: item.app });
+      setMessage(`Desktop shortcut saved: ${path}`, "ok");
+    } catch (e) {
+      setMessage(String(e), "error");
+    }
+  }
+
   async function act(cmd, args) {
     try {
       await invoke(cmd, args);
@@ -555,6 +565,9 @@
     const entries = [];
     if (item.available) entries.push(["Open", () => run("launcher_open", { config: item.config }, item.title)]);
     if (item.editable) entries.push(["Edit config", () => run("launcher_edit", { config: item.config }, "the editor")]);
+    if (item.available && state.desktop) {
+      entries.push(["Create desktop shortcut", () => createShortcut(item)]);
+    }
     if (item.opened != null) {
       entries.push(["Remove from recent", () => act("launcher_forget_recent", { config: item.config, app: item.app }), "danger"]);
     }
@@ -704,8 +717,8 @@
 
   async function refresh() {
     try {
-      const { recent, configs } = await invoke("launcher_list");
-      state = { items: collect(recent, configs), configs };
+      const { recent, configs, desktop } = await invoke("launcher_list");
+      state = { items: collect(recent, configs), configs, desktop };
       if (pressed) pending = true;
       else render();
     } catch (e) {

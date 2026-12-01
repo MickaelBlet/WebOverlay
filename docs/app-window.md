@@ -36,7 +36,8 @@ Hide items with `[app.header] hide`, change its colors with `color` / `text_colo
 
 ### Linux desktop shortcut
 
-Save as `~/.local/share/applications/weboverlay-<name>.desktop` (the file name matters on
+The [launcher](launcher.md) creates it for you: app menu → `Create desktop shortcut`. To write
+it by hand, save it as `~/.local/share/applications/weboverlay-<name>.desktop` (the file name matters on
 Wayland), e.g. for `name = "gmail"`:
 
 ```ini

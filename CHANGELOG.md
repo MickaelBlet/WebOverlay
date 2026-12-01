@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Linux: each app has its own window class, `weboverlay-<name>` (X11 `WM_CLASS`, Wayland `app_id`) instead of `weboverlay` for all of them, so a `.desktop` file (`StartupWMClass=weboverlay-<name>`) gives an app its own menu entry, dock / taskbar favorite and icon. See [App window](docs/app-window.md#linux-desktop-shortcut).
+- Launcher (Linux): `Create desktop shortcut` in the app menu writes `~/.local/share/applications/weboverlay-<name>.desktop` (title, configured icon or favicon, `--config` of the app), so the app shows in the applications menu and can be added to the dock favorites.
 
 ### Fixed
 

@@ -435,6 +435,27 @@ pub fn fetch_cached(
     cached(config_path, name)
 }
 
+/// Writes the icon of a Linux `.desktop` shortcut of app `app` of `config_path` (absolute) to
+/// `dest` as a PNG (256 px max): the configured `icon`, else the cached favicon (`/favicon.ico`
+/// fetched first when the app has none yet). Returns `false` when there is no icon. Blocking.
+#[cfg(target_os = "linux")]
+pub fn write_desktop_icon(config_path: &Path, app: &AppConfig, dest: &Path) -> bool {
+    let configured = load_configured(app).ok().flatten();
+    let image = configured.or_else(|| {
+        let path = icons_path(&format!("{}.png", app_id(config_path, &app.name)))?;
+        if !path.is_file() {
+            fetch_cached(config_path, &app.name, &app.url, app.user_agent.as_deref());
+        }
+        decode(&std::fs::read(path).ok()?)
+    });
+    let Some(image) = image else {
+        return false;
+    };
+    write_image(dest, &image, 256, image::ImageFormat::Png)
+        .inspect_err(|e| eprintln!("weboverlay: cannot write {}: {e:#}", dest.display()))
+        .is_ok()
+}
+
 /// Sets string properties of the window property store (read by the taskbar).
 #[cfg(windows)]
 fn set_window_props(
