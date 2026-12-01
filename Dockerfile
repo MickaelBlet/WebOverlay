@@ -97,12 +97,16 @@ RUN --mount=type=cache,id=weboverlay-cache-linux,target=/root/.cache \
 # included, through the bundled dynamic loader), so it runs on old distros without webkit2gtk-4.1
 # (RHEL/Rocky 8, glibc 2.28). Arch is quick-sharun's supported build host; the debloated
 # packages (`continuous` release) only exist for current Arch, so this stage tracks rolling Arch.
+# Mesa is Arch's own, not the debloated `mesa-mini` / `mesa-nano`: those drop LLVM, hence
+# llvmpipe, and without a GPU Mesa then falls back to softpipe (single-threaded, scalar), which
+# kept WebKit's compositor thread at 100 % of a core on any animation. `llvm-libs-mini` keeps
+# libLLVM at about half its size.
 FROM archlinux:latest@sha256:e82623936fa1a69700b48e98b058df6eaab18b737c27473a7234a40fdecb9413 AS appimage
 ARG ANYLINUX_COMMIT=bec22efd769b122f1fa9c89606a2d969498a5930
 ARG QUICK_SHARUN_SHA256=fa9dbe2532d568e1c1b8eeaba94d1c57109b776b5541d21b74d3f44b74faf4d3
 ARG DEBLOATED_PKGS_SHA256=c8880a7e2f0a47b68ed5ae34e1b7aeecc2e5b3a55f3583b0b43d9818a15dbe8b
 RUN pacman -Syu --noconfirm --needed \
-      webkit2gtk-4.1 gtk3 binutils file patchelf wget xorg-server-xvfb xorg-xauth \
+      webkit2gtk-4.1 gtk3 mesa binutils file patchelf wget xorg-server-xvfb xorg-xauth \
     && cd /usr/local/bin \
     && u=https://raw.githubusercontent.com/pkgforge-dev/Anylinux-AppImages/${ANYLINUX_COMMIT}/useful-tools \
     && curl -fsSLo quick-sharun $u/quick-sharun.sh \
@@ -110,7 +114,8 @@ RUN pacman -Syu --noconfirm --needed \
     && printf '%s  %s\n' ${QUICK_SHARUN_SHA256} quick-sharun ${DEBLOATED_PKGS_SHA256} get-debloated-pkgs \
       | sha256sum -c - \
     && chmod +x quick-sharun get-debloated-pkgs \
-    && get-debloated-pkgs --add-common --prefer-nano webkit2gtk-4.1-mini \
+    && get-debloated-pkgs --prefer-nano \
+      icu-mini opus-mini libxml2-mini gtk3-mini glycin-mini llvm-libs-mini webkit2gtk-4.1-mini \
     && pacman -Scc --noconfirm
 COPY --from=linux /appimage-src /appimage-src
 WORKDIR /appimage

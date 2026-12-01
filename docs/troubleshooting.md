@@ -9,6 +9,8 @@ has WebKit paint pages on the CPU with one thread per core (`WEBKIT_SKIA_ENABLE_
 the page layers, which is several times faster than painting through it.
 WebKit also redraws only the region of the page that changed (WebKitGTK 2.42 or later), so a page
 with a never-ending animation (a loading spinner) does not keep a CPU core busy.
+The AppImage bundles Mesa with llvmpipe, its multithreaded software renderer (0.2.11 and earlier
+had only the much slower `softpipe`: one CPU core at 100 % as soon as a page animated anything).
 
 - `WEBOVERLAY_GPU=1` keeps the GPU path, `WEBOVERLAY_GPU=0` forces the software one.
 - Variables already set are kept.
