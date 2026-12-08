@@ -5,6 +5,12 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- Tabs in the app window: middle click (or `Ctrl+click`) on a link opens it in a new tab and switches to it (with `Shift`: in the background), links with a target (`target="_blank"`) open in a new tab instead of a popup window. Once there are two tabs, the header shows them in place of the title: click to switch, middle click or `×` to close, `+` for a new tab on the home page. Maximized, the tabs can be clicked from the top edge of the screen. Shortcuts: `Ctrl+T`, `Ctrl+W`, `Ctrl+Tab` / `Ctrl+Shift+Tab`, `Ctrl+PageDown` / `Ctrl+PageUp`, `Ctrl+1`..`Ctrl+8`, `Ctrl+9` (last tab). Each tab has its own zoom, find and crash state; the window title and icon follow the active tab. `window.open` from page scripts still opens a popup window (OAuth logins keep `window.opener`). See [App window](docs/app-window.md#tabs).
+
 ## [0.2.12] - 2026-12-01
 
 ### Added
