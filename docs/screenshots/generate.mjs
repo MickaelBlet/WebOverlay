@@ -105,12 +105,27 @@ const HEADER_SETUP = {
   hide: [],
 };
 const HEADER_STATE = {
+  tabs: [{ id: 0, title: "My Web App", url: `${ORIGIN}/`, favicon: SITE_ICON, failed: false }],
+  active: 0,
   title: "My Web App",
   url: `${ORIGIN}/`,
   favicon: SITE_ICON,
   zoom: 1,
   maximized: false,
   downloads: true,
+};
+
+// Header with tabs (docs/app-window.md#tabs).
+const HEADER_TABS_STATE = {
+  ...HEADER_STATE,
+  tabs: [
+    HEADER_STATE.tabs[0],
+    { id: 1, title: "Reports · My Web App", url: `${ORIGIN}/reports`, favicon: SITE_ICON, failed: false },
+    { id: 2, title: "Settings · My Web App", url: `${ORIGIN}/settings`, favicon: SITE_ICON, failed: false },
+  ],
+  active: 1,
+  title: "Reports · My Web App",
+  url: `${ORIGIN}/reports`,
 };
 
 // Init script of every frame: IPC stub, header setup, injected demo script in the site.
@@ -177,6 +192,13 @@ const SCENES = [
     size: [760, 30],
     themes: ["light"], // `[app.header] color` set: same in both themes
     run: (page) => page.eval(`window.weboverlay.update(${JSON.stringify(HEADER_STATE)})`),
+  },
+  {
+    name: "header-tabs",
+    url: dist("header.html"),
+    size: [960, 30],
+    themes: ["light"],
+    run: (page) => page.eval(`window.weboverlay.update(${JSON.stringify(HEADER_TABS_STATE)})`),
   },
   { name: "launcher", url: dist("launcher.html"), size: [570, 400] },
   { name: "editor", url: dist("editor.html"), size: [1000, 700], wait: 1500 },

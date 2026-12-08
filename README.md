@@ -8,7 +8,7 @@ Linux and Windows.
 <p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/app-window-dark.svg"><img src="docs/images/app-window.svg" alt="WebOverlay app-window"></picture></p>
 
 - One config file per app window, isolated profile (cookies, storage) per app.
-- Custom [header](docs/app-window.md) replacing the OS title bar: navigation, page title + URL, zoom, vault, devtools…
+- Custom [header](docs/app-window.md) replacing the OS title bar: navigation, page title + URL, [tabs](docs/app-window.md#tabs) (middle click on a link), zoom, vault, devtools…
 - Site favicon (or your own icon) as window/taskbar icon; one taskbar button per app on Windows, pinnable.
 - [Scripts and styles](docs/configuration.md) injected on every page load, filtered by URL wildcards.
 - Off-host links open in the system browser; [downloads](docs/app-window.md#downloads) stay in the app (save dialog, downloads window).

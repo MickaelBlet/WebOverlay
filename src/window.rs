@@ -9,8 +9,8 @@ use anyhow::Result;
 use tauri::webview::{NewWindowFeatures, NewWindowResponse, PageLoadEvent, WebviewBuilder};
 use tauri::window::{Color, WindowBuilder};
 use tauri::{
-    AppHandle, LogicalPosition, LogicalSize, Manager, Rect, Theme, Url, WebviewUrl, WebviewWindow,
-    WebviewWindowBuilder, Window, WindowEvent, Wry,
+    AppHandle, LogicalPosition, LogicalSize, Manager, Rect, Theme, Url, Webview, WebviewUrl,
+    WebviewWindow, WebviewWindowBuilder, Window, WindowEvent, Wry,
 };
 
 use crate::config::{AppConfig, HexColor};
@@ -18,6 +18,8 @@ use crate::crash;
 use crate::download;
 use crate::header;
 use crate::icon;
+use crate::inject::TAB_REQUEST;
+use crate::tabs;
 use crate::vault;
 
 pub const HEADER_HEIGHT: f64 = 30.0;
@@ -43,8 +45,15 @@ pub fn header_label(window: &str) -> String {
     format!("{window}:header")
 }
 
-pub fn content_label(window: &str) -> String {
-    format!("{window}:content")
+/// Content webview of tab `tab` of window `window`.
+pub fn content_label(window: &str, tab: u64) -> String {
+    format!("{window}:content-{tab}")
+}
+
+/// `(window label, tab id)` of a content webview label.
+pub fn parse_content_label(label: &str) -> Option<(&str, u64)> {
+    let (window, tab) = label.rsplit_once(":content-")?;
+    Some((window, tab.parse().ok()?))
 }
 
 /// The `(light, dark)` color matching the system theme of `window`.
@@ -144,55 +153,8 @@ pub fn open(handle: &AppHandle, app: Arc<AppWindow>) -> Result<()> {
                     header::push_state(webview.app_handle(), webview.window().label());
                 }
             });
-    let content_view = configure!(
-        WebviewBuilder::new(
-            content_label(&label),
-            WebviewUrl::External(app.config.url.clone())
-        ),
-        content_label(&label),
-        handle,
-        &app
-    )
-    .on_page_load(|webview, payload| {
-        if payload.event() == PageLoadEvent::Started {
-            header::set_failure(webview.app_handle(), webview.window().label(), None);
-        }
-        if payload.event() == PageLoadEvent::Finished {
-            // Hidden until then: WebView2 / WebKit paint white before the first frame.
-            let _ = webview.show();
-            header::refresh_favicon(&webview);
-            vault::autofill(&webview);
-            crate::find::page_loaded(&webview);
-        }
-        let window = webview.window();
-        header::set_page(
-            webview.app_handle(),
-            window.label(),
-            None,
-            Some(payload.url()),
-        );
-    })
-    .on_document_title_changed({
-        let fixed_title = app.config.title.is_some();
-        move |webview, title| {
-            let window = webview.window();
-            if !fixed_title {
-                let _ = window.set_title(&title);
-            }
-            // SPAs change the URL without a page load: refresh it along with the title.
-            let url = webview.url().ok();
-            header::set_page(
-                webview.app_handle(),
-                window.label(),
-                Some(title),
-                url.as_ref(),
-            );
-            // SPAs may swap the icon too (e.g. unread counters).
-            header::refresh_favicon(&webview);
-        }
-    });
 
-    let (header_rect, content_rect) = layout_rects(&window)?;
+    let (header_rect, _) = layout_rects(&window)?;
     let header_webview = window.add_child(header_view, header_rect.position, header_rect.size)?;
     #[cfg(target_os = "linux")]
     fix_header_height(&header_webview);
@@ -201,17 +163,13 @@ pub fn open(handle: &AppHandle, app: Arc<AppWindow>) -> Result<()> {
     #[cfg(target_os = "linux")]
     header::native_menu::setup(&header_webview);
     crash::setup(&header_webview);
-    let content_webview =
-        window.add_child(content_view, content_rect.position, content_rect.size)?;
-    #[cfg(target_os = "linux")]
-    attach_resize_handler(&content_webview);
-    content_webview.hide()?;
-    download::setup(&content_webview, window.clone(), None);
-    crash::setup(&content_webview);
-    crate::find::setup(&content_webview);
-    if app.config.zoom != 1.0 {
-        let _ = content_webview.set_zoom(app.config.zoom);
-    }
+    open_tab(
+        &window,
+        &app,
+        app.config.url.clone(),
+        tabs::Place::End,
+        true,
+    )?;
 
     window.on_window_event({
         let window = window.clone();
@@ -225,6 +183,79 @@ pub fn open(handle: &AppHandle, app: Arc<AppWindow>) -> Result<()> {
         }
     });
     Ok(())
+}
+
+/// Opens `url` in a new tab (content webview) of app window `window`, placed at `place` and
+/// made the active tab when `select`. Built hidden: shown on its first `Finished` when active.
+pub fn open_tab(
+    window: &Window,
+    app: &Arc<AppWindow>,
+    url: Url,
+    place: tabs::Place,
+    select: bool,
+) -> Result<Webview> {
+    let handle = window.app_handle();
+    let id = header::add_tab(handle, window.label(), &url, place, select)
+        .ok_or_else(|| anyhow::anyhow!("unknown window {}", window.label()))?;
+    let label = content_label(window.label(), id);
+    let content_view = configure!(
+        WebviewBuilder::new(&label, WebviewUrl::External(url)),
+        label.clone(),
+        handle,
+        app
+    )
+    .on_page_load(|webview, payload| {
+        let handle = webview.app_handle();
+        if payload.event() == PageLoadEvent::Started {
+            header::set_failure(handle, webview.label(), None);
+        }
+        if payload.event() == PageLoadEvent::Finished {
+            // Hidden until then: WebView2 / WebKit paint white before the first frame.
+            if header::set_loaded(handle, webview.label()) {
+                let _ = webview.show();
+            }
+            header::refresh_favicon(&webview);
+            vault::autofill(&webview);
+            crate::find::page_loaded(&webview);
+        }
+        header::set_page(handle, webview.label(), None, Some(payload.url()));
+    })
+    .on_document_title_changed(|webview, title| {
+        // SPAs change the URL without a page load: refresh it along with the title.
+        let url = webview.url().ok();
+        header::set_page(
+            webview.app_handle(),
+            webview.label(),
+            Some(title),
+            url.as_ref(),
+        );
+        // SPAs may swap the icon too (e.g. unread counters).
+        header::refresh_favicon(&webview);
+    });
+
+    let (_, content_rect) = layout_rects(window)?;
+    let content = match window.add_child(content_view, content_rect.position, content_rect.size) {
+        Ok(content) => content,
+        Err(e) => {
+            header::remove_tab(handle, window.label(), id);
+            return Err(e.into());
+        }
+    };
+    #[cfg(target_os = "linux")]
+    attach_resize_handler(&content);
+    content.hide()?;
+    download::setup(&content, window.clone(), None);
+    crash::setup(&content);
+    crate::find::setup(&content);
+    if app.config.zoom != 1.0 {
+        let _ = content.set_zoom(app.config.zoom);
+    }
+    if select {
+        tabs::show_active(handle, window.label(), None);
+    } else {
+        header::push_state(handle, window.label());
+    }
+    Ok(content)
 }
 
 fn layout_rects(window: &Window) -> tauri::Result<(Rect, Rect)> {
@@ -354,7 +385,7 @@ fn relayout(window: &Window) {
     if let Some(webview) = handle.get_webview(&header_label(window.label())) {
         let _ = webview.set_bounds(header_rect);
     }
-    if let Some(webview) = handle.get_webview(&content_label(window.label())) {
+    for webview in tabs::contents(handle, window.label()) {
         let _ = webview.set_bounds(content_rect);
     }
 }
@@ -405,8 +436,27 @@ fn leave(handle: &AppHandle, app: &AppWindow, webview: &str, url: &Url) {
     });
 }
 
-/// `window.open` / `target="_blank"` from webview `opener`: allowed hosts get a real popup
-/// (keeps `window.opener`, needed for OAuth flows), everything else is left to `leave`.
+/// Tab asked for by `inject::TABS_SCRIPT`: `(url, background)`.
+fn tab_request(url: &Url) -> Option<(Url, bool)> {
+    if url.scheme() != "about" {
+        return None;
+    }
+    let request = url.fragment()?.strip_prefix(TAB_REQUEST)?;
+    let (place, target) = request.split_once('&')?;
+    let background = match place {
+        "bg" => true,
+        "fg" => false,
+        _ => return None,
+    };
+    let target = percent_encoding::percent_decode_str(target)
+        .decode_utf8()
+        .ok()?;
+    Some((Url::parse(&target).ok()?, background))
+}
+
+/// `window.open` / `target="_blank"` from webview `opener`: links opened in a tab
+/// (`tab_request`) get one in the app window, allowed hosts get a real popup (keeps
+/// `window.opener`, needed for OAuth flows), everything else is left to `leave`.
 fn new_window(
     handle: &AppHandle,
     app: &Arc<AppWindow>,
@@ -414,6 +464,14 @@ fn new_window(
     url: Url,
     features: NewWindowFeatures,
 ) -> NewWindowResponse<Wry> {
+    if let Some((url, background)) = tab_request(&url) {
+        if is_allowed(&app.config, &url) {
+            tabs::open_later(handle, &app.config.name, url, background);
+        } else {
+            leave(handle, app, opener, &url);
+        }
+        return NewWindowResponse::Deny;
+    }
     if !is_allowed(&app.config, &url) && url.scheme() != "about" {
         leave(handle, app, opener, &url);
         return NewWindowResponse::Deny;
@@ -456,5 +514,42 @@ fn new_window(
             eprintln!("weboverlay: cannot open popup for {url}: {e}");
             NewWindowResponse::Deny
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn content_labels() {
+        assert_eq!(content_label("my-app", 3), "my-app:content-3");
+        assert_eq!(parse_content_label("my-app:content-3"), Some(("my-app", 3)));
+        assert_eq!(parse_content_label("my-app:header"), None);
+        assert_eq!(parse_content_label("my-app:content-x"), None);
+        assert_eq!(parse_content_label("my-app-popup-1"), None);
+    }
+
+    #[test]
+    fn tab_requests() {
+        let parse = |s: &str| tab_request(&Url::parse(s).unwrap());
+        let (url, background) =
+            parse("about:blank#weboverlay-tab=bg&https%3A%2F%2Fa.com%2Fx%3Fy%3D1%23z").unwrap();
+        assert_eq!(url.as_str(), "https://a.com/x?y=1#z");
+        assert!(background);
+        assert!(
+            !parse("about:blank#weboverlay-tab=fg&https%3A%2F%2Fa.com")
+                .unwrap()
+                .1
+        );
+        assert_eq!(parse("about:blank"), None);
+        assert_eq!(
+            parse("about:blank#weboverlay-tab=xx&https%3A%2F%2Fa.com"),
+            None
+        );
+        assert_eq!(
+            parse("https://a.com/#weboverlay-tab=bg&https%3A%2F%2Fb.com"),
+            None
+        );
     }
 }

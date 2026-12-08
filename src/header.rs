@@ -13,6 +13,7 @@ use crate::crash;
 use crate::download;
 use crate::editor;
 use crate::icon;
+use crate::tabs::{self, Place, Tab, Tabs};
 use crate::vault;
 use crate::window::{self, AppWindow};
 
@@ -39,14 +40,24 @@ const FAVICON_JS: &str = r#"(() => {
 
 struct WindowState {
     app: Arc<AppWindow>,
-    zoom: f64,
-    title: String,
-    url: String,
-    favicon: String,
-    /// Configured `icon` (`data:` URL), shown instead of the page favicon.
+    /// Configured `icon` (`data:` URL), shown instead of the page favicons.
     icon: Option<String>,
-    /// Content web process crashed (and wasn't reloaded) or not responding (`crash`).
-    failure: Option<crash::Failure>,
+    tabs: Tabs,
+    /// Favicon last handed to `icon::update` (the window icon follows the active tab).
+    window_favicon: String,
+}
+
+impl WindowState {
+    /// Tab of content webview `label`, and whether it is the active one.
+    fn tab<'a>(
+        states: &'a mut HashMap<String, WindowState>,
+        label: &str,
+    ) -> Option<(&'a mut Tab, bool)> {
+        let (window, id) = window::parse_content_label(label)?;
+        let tabs = &mut states.get_mut(window)?.tabs;
+        let active = tabs.is_active(id);
+        Some((tabs.get_mut(id)?, active))
+    }
 }
 
 /// Window label -> state.
@@ -54,7 +65,18 @@ struct WindowState {
 pub struct States(Mutex<HashMap<String, WindowState>>);
 
 #[derive(Serialize)]
+struct TabState<'a> {
+    id: u64,
+    title: &'a str,
+    url: &'a str,
+    favicon: &'a str,
+    failed: bool,
+}
+
+#[derive(Serialize)]
 struct HeaderState<'a> {
+    tabs: Vec<TabState<'a>>,
+    active: u64,
     title: &'a str,
     url: &'a str,
     favicon: &'a str,
@@ -113,12 +135,9 @@ pub fn setup_script(config: &HeaderConfig) -> String {
 
 pub fn register(handle: &AppHandle, label: &str, app: Arc<AppWindow>) {
     let state = WindowState {
-        url: app.config.url.to_string(),
-        title: app.config.title.clone().unwrap_or_default(),
-        favicon: String::new(),
         icon: app.icon.as_ref().and_then(icon::data_url),
-        zoom: app.config.zoom,
-        failure: None,
+        tabs: Tabs::default(),
+        window_favicon: String::new(),
         app,
     };
     lock(handle).insert(label.to_owned(), state);
@@ -137,66 +156,205 @@ fn lock(handle: &AppHandle) -> std::sync::MutexGuard<'_, HashMap<String, WindowS
         .unwrap_or_else(|e| e.into_inner())
 }
 
-/// Records the content page title/URL and refreshes the header.
-pub fn set_page(handle: &AppHandle, label: &str, title: Option<String>, url: Option<&Url>) {
-    if let Some(state) = lock(handle).get_mut(label) {
-        if let Some(title) = title {
-            state.title = title;
-        }
-        if let Some(url) = url {
-            state.url = url.to_string();
-        }
-    }
-    push_state(handle, label);
+/// Adds a tab on `url` to window `window` (`tabs::Tabs::insert`); its id.
+pub fn add_tab(
+    handle: &AppHandle,
+    window: &str,
+    url: &tauri::Url,
+    place: Place,
+    select: bool,
+) -> Option<u64> {
+    let mut states = lock(handle);
+    let state = states.get_mut(window)?;
+    let tab = Tab::new(url, state.app.config.zoom);
+    let id = tab.id;
+    state.tabs.insert(tab, place, select);
+    Some(id)
 }
 
-/// Records a failure of the content page (`None` once it loads or responds again) and refreshes
-/// the header.
+/// Removes tab `id` of window `window` (never the last one).
+pub fn remove_tab(handle: &AppHandle, window: &str, id: u64) -> bool {
+    lock(handle)
+        .get_mut(window)
+        .is_some_and(|state| state.tabs.remove(id).is_some())
+}
+
+/// Makes tab `id` of window `window` active; `false` when it already was.
+pub fn select_tab(handle: &AppHandle, window: &str, id: u64) -> bool {
+    lock(handle)
+        .get_mut(window)
+        .is_some_and(|state| state.tabs.select(id))
+}
+
+/// Id of the active tab of window `window`.
+pub fn active_tab(handle: &AppHandle, window: &str) -> Option<u64> {
+    lock(handle).get(window)?.tabs.active().map(|t| t.id)
+}
+
+/// Id of the active tab of window `window`, and whether its page has loaded once.
+pub fn active_tab_loaded(handle: &AppHandle, window: &str) -> Option<(u64, bool)> {
+    lock(handle)
+        .get(window)?
+        .tabs
+        .active()
+        .map(|t| (t.id, t.loaded))
+}
+
+/// Ids of the tabs of window `window`, in order.
+pub fn tab_ids(handle: &AppHandle, window: &str) -> Vec<u64> {
+    lock(handle)
+        .get(window)
+        .map(|state| state.tabs.iter().map(|t| t.id).collect())
+        .unwrap_or_default()
+}
+
+/// Tab `step` places from the active one (`relative`) or tab `n` (`nth`) of window `window`.
+pub fn find_tab(
+    handle: &AppHandle,
+    window: &str,
+    step: Option<isize>,
+    n: Option<usize>,
+) -> Option<u64> {
+    let states = lock(handle);
+    let tabs = &states.get(window)?.tabs;
+    match (step, n) {
+        (Some(step), _) => tabs.relative(step),
+        (_, Some(n)) => tabs.nth(n),
+        _ => None,
+    }
+}
+
+/// Whether content webview `label` is the active tab of its window.
+pub fn is_active(handle: &AppHandle, label: &str) -> bool {
+    WindowState::tab(&mut lock(handle), label).is_some_and(|(_, active)| active)
+}
+
+/// First page load of content webview `label` finished; whether it is the active tab (to show).
+pub fn set_loaded(handle: &AppHandle, label: &str) -> bool {
+    match WindowState::tab(&mut lock(handle), label) {
+        Some((tab, active)) => {
+            tab.loaded = true;
+            active
+        }
+        None => false,
+    }
+}
+
+/// The active tab of window `window` changed: window title and icon follow it, header refreshed.
+pub fn active_changed(handle: &AppHandle, window: &str) {
+    update_window(handle, window);
+    push_state(handle, window);
+}
+
+/// Window title and icon of window `window` from its active tab.
+fn update_window(handle: &AppHandle, window: &str) {
+    let (title, favicon) = {
+        let mut states = lock(handle);
+        let Some(state) = states.get_mut(window) else {
+            return;
+        };
+        let Some(tab) = state.tabs.active() else {
+            return;
+        };
+        let title = match &state.app.config.title {
+            Some(_) => None,
+            None if tab.title.is_empty() => Some(state.app.config.name.clone()),
+            None => Some(tab.title.clone()),
+        };
+        let favicon = (state.window_favicon != tab.favicon).then(|| {
+            state.window_favicon = tab.favicon.clone();
+            (tab.favicon.clone(), state.app.config.user_agent.clone())
+        });
+        (title, favicon)
+    };
+    if let (Some(title), Some(win)) = (title, handle.get_window(window)) {
+        let _ = win.set_title(&title);
+    }
+    if let Some((favicon, user_agent)) = favicon {
+        icon::update(handle, window, favicon, user_agent);
+    }
+}
+
+/// Records the page title/URL of content webview `label` and refreshes the header.
+pub fn set_page(handle: &AppHandle, label: &str, title: Option<String>, url: Option<&Url>) {
+    let Some((window, _)) = window::parse_content_label(label) else {
+        return;
+    };
+    let active = match WindowState::tab(&mut lock(handle), label) {
+        Some((tab, active)) => {
+            if let Some(title) = title {
+                tab.title = title;
+            }
+            if let Some(url) = url {
+                tab.url = url.to_string();
+            }
+            active
+        }
+        None => return,
+    };
+    if active {
+        update_window(handle, window);
+    }
+    push_state(handle, window);
+}
+
+/// Records a failure of content webview `label` (`None` once it loads or responds again) and
+/// refreshes the header.
 pub fn set_failure(handle: &AppHandle, label: &str, failure: Option<crash::Failure>) {
-    let changed = match lock(handle).get_mut(label) {
-        Some(state) if state.failure != failure => {
-            state.failure = failure;
+    let changed = match WindowState::tab(&mut lock(handle), label) {
+        Some((tab, _)) if tab.failure != failure => {
+            tab.failure = failure;
             true
         }
         _ => false,
     };
-    if changed {
-        push_state(handle, label);
+    if let (true, Some((window, _))) = (changed, window::parse_content_label(label)) {
+        push_state(handle, window);
     }
 }
 
-/// Current failure of the content page of window `label`.
+/// Current failure of content webview `label`.
 pub fn failure(handle: &AppHandle, label: &str) -> Option<crash::Failure> {
-    lock(handle).get(label).and_then(|state| state.failure)
+    WindowState::tab(&mut lock(handle), label).and_then(|(tab, _)| tab.failure)
 }
 
-/// Reads the content page favicon and refreshes the header when it changed.
+/// Reads the favicon of content webview `content` and refreshes the header (and the window
+/// icon, for the active tab) when it changed.
 pub fn refresh_favicon(content: &Webview) {
     let handle = content.app_handle().clone();
-    let label = content.window().label().to_owned();
+    let label = content.label().to_owned();
     let _ = content.eval_with_callback(FAVICON_JS, move |json| {
         // The page controls this value: only image-safe URLs reach the (privileged) header.
         let favicon = serde_json::from_str::<String>(&json)
             .ok()
             .and_then(|url| sanitize_favicon(&url))
             .unwrap_or_default();
-        let user_agent = match lock(&handle).get_mut(&label) {
-            Some(state) if state.favicon != favicon => {
-                state.favicon = favicon.clone();
-                Some(state.app.config.user_agent.clone())
+        let (changed, active) = match WindowState::tab(&mut lock(&handle), &label) {
+            Some((tab, active)) if tab.favicon != favicon => {
+                tab.favicon = favicon;
+                (true, active)
             }
-            _ => None,
+            _ => (false, false),
         };
-        if let Some(user_agent) = user_agent {
-            push_state(&handle, &label);
-            icon::update(&handle, &label, favicon, user_agent);
+        let Some((window, _)) = window::parse_content_label(&label) else {
+            return;
+        };
+        if active {
+            update_window(&handle, window);
+        }
+        if changed {
+            push_state(&handle, window);
         }
     });
 }
 
-/// Current favicon URL of window `label` (empty when none).
+/// Favicon URL of the active tab of window `label` (empty when none).
 pub fn favicon(handle: &AppHandle, label: &str) -> Option<String> {
-    lock(handle).get(label).map(|state| state.favicon.clone())
+    lock(handle)
+        .get(label)?
+        .tabs
+        .active()
+        .map(|t| t.favicon.clone())
 }
 
 /// App shown in window `label`.
@@ -232,15 +390,34 @@ pub fn push_state(handle: &AppHandle, label: &str) {
         let Some(state) = states.get(label) else {
             return;
         };
+        let Some(tab) = state.tabs.active() else {
+            return;
+        };
+        let favicon =
+            |tab: &'_ Tab| -> String { state.icon.clone().unwrap_or_else(|| tab.favicon.clone()) };
+        let favicons: Vec<String> = state.tabs.iter().map(favicon).collect();
         let header_state = HeaderState {
-            title: &state.title,
-            url: &state.url,
-            favicon: state.icon.as_deref().unwrap_or(&state.favicon),
-            zoom: state.zoom,
+            tabs: state
+                .tabs
+                .iter()
+                .zip(&favicons)
+                .map(|(t, favicon)| TabState {
+                    id: t.id,
+                    title: &t.title,
+                    url: &t.url,
+                    favicon,
+                    failed: t.failure.is_some(),
+                })
+                .collect(),
+            active: tab.id,
+            title: &tab.title,
+            url: &tab.url,
+            favicon: state.icon.as_deref().unwrap_or(&tab.favicon),
+            zoom: tab.zoom,
             maximized,
             downloads: download::started(),
             downloads_badge: download::badge(),
-            failure: state.failure.map(crash::Failure::message),
+            failure: tab.failure.map(crash::Failure::message),
         };
         let json = serde_json::to_string(&header_state).expect("state serializes");
         format!("window.weboverlay && window.weboverlay.update({json})")
@@ -302,7 +479,7 @@ pub fn menu_event(handle: &AppHandle, event: tauri::menu::MenuEvent) {
 
 fn menu_action(handle: &AppHandle, id: &str) {
     if let Some(label) = id.strip_prefix(MENU_COPY_URL) {
-        if let Some(content) = handle.get_webview(&window::content_label(label)) {
+        if let Some(content) = tabs::active_content(handle, label) {
             if let Ok(url) = content.url() {
                 clipboard::set_text(url.as_str());
             }
@@ -466,13 +643,41 @@ fn next_zoom(current: f64, direction: i8) -> f64 {
     (steps * ZOOM_STEP).clamp(ZOOM_MIN, ZOOM_MAX)
 }
 
+/// Tab actions of window `window`: header clicks (`tab` = id), header and content shortcuts
+/// (`tab_next` / `tab_prev`, `tab_index` with `index`, `tab_close` of the active tab).
+pub fn tab_action(
+    handle: &AppHandle,
+    window: &str,
+    action: &str,
+    tab: Option<u64>,
+    index: Option<usize>,
+) {
+    let target = match action {
+        "tab_next" => find_tab(handle, window, Some(1), None),
+        "tab_prev" => find_tab(handle, window, Some(-1), None),
+        "tab_index" => find_tab(handle, window, None, index),
+        _ => tab.or_else(|| active_tab(handle, window)),
+    };
+    let Some(target) = target else {
+        return;
+    };
+    if action == "tab_close" {
+        tabs::close(handle, window, target);
+    } else {
+        tabs::select(handle, window, target);
+    }
+}
+
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub fn header_action(
     webview: Webview,
     action: String,
     url: Option<String>,
     find: Option<crate::find::Query>,
     at: Option<(f64, f64)>,
+    tab: Option<u64>,
+    index: Option<usize>,
 ) -> Result<(), String> {
     let window = webview.window();
     let label = window.label().to_owned();
@@ -480,13 +685,19 @@ pub fn header_action(
         return Err("not allowed".into());
     }
     let handle = webview.app_handle();
-    let content = handle
-        .get_webview(&window::content_label(&label))
-        .ok_or("no content webview")?;
+    let content = tabs::active_content(handle, &label).ok_or("no content webview")?;
     let result = match action.as_str() {
+        "tab_new" => {
+            tabs::open_home_later(handle, &label);
+            Ok(())
+        }
+        "tab_select" | "tab_close" | "tab_next" | "tab_prev" | "tab_index" => {
+            tab_action(handle, &label, &action, tab, index);
+            Ok(())
+        }
         "back" => content.eval("history.back()"),
         "forward" => content.eval("history.forward()"),
-        "reload" => match failure(handle, &label) {
+        "reload" => match failure(handle, content.label()) {
             // A frozen page ignores reloads: its web process is killed first.
             Some(crash::Failure::Unresponsive) => {
                 crash::kill(&content);
@@ -495,7 +706,9 @@ pub fn header_action(
             // The failed load may be the first one: nothing to reload.
             #[cfg(target_os = "linux")]
             Some(crash::Failure::Network) => {
-                let url = lock(handle).get(&label).and_then(|s| s.url.parse().ok());
+                let url = lock(handle)
+                    .get(&label)
+                    .and_then(|s| s.tabs.active()?.url.parse().ok());
                 match url {
                     Some(url) => content.navigate(url),
                     None => content.reload(),
@@ -526,12 +739,14 @@ pub fn header_action(
             let zoom = {
                 let mut states = lock(handle);
                 let state = states.get_mut(&label).ok_or("unknown window")?;
-                state.zoom = match action.as_str() {
-                    "zoom_in" => next_zoom(state.zoom, 1),
-                    "zoom_out" => next_zoom(state.zoom, -1),
-                    _ => state.app.config.zoom,
+                let reset = state.app.config.zoom;
+                let tab = state.tabs.active_mut().ok_or("no tab")?;
+                tab.zoom = match action.as_str() {
+                    "zoom_in" => next_zoom(tab.zoom, 1),
+                    "zoom_out" => next_zoom(tab.zoom, -1),
+                    _ => reset,
                 };
-                state.zoom
+                tab.zoom
             };
             let result = content.set_zoom(zoom);
             push_state(handle, &label);

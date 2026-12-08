@@ -22,8 +22,43 @@ const SHORTCUTS_SCRIPT: &str = r#"window.addEventListener("keydown", (e) => {
 }, true);
 "#;
 
+/// Fragment prefix of the `about:blank` URL that `TABS_SCRIPT` opens to ask for a tab:
+/// `about:blank#weboverlay-tab=<bg|fg>&<encoded URL>` (`window::tab_request`).
+pub const TAB_REQUEST: &str = "weboverlay-tab=";
+
+/// Links opened in a tab: middle click / Ctrl+click (foreground, with Shift: background) and
+/// plain clicks on links with a target (foreground). Bubble phase, skipped when the page handled
+/// the click itself. The request goes through `window.open` (the content has no IPC): Rust
+/// denies the window and opens the tab. Script `window.open` calls keep their popup window.
+const TABS_SCRIPT: &str = r#"(() => {
+  const open = (e) => {
+    if (e.defaultPrevented || !e.isTrusted) return;
+    const link = e.target instanceof Element && e.target.closest("a[href], area[href]");
+    if (!link || link.hasAttribute("download") || !/^https?:$/.test(link.protocol)) return;
+    let background;
+    if (e.button === 1 || (e.button === 0 && (e.ctrlKey || e.metaKey))) background = e.shiftKey;
+    else if (e.button === 0 && !e.shiftKey && !e.altKey) {
+      const target = (link.target || (document.querySelector("base[target]") || {}).target || "").toLowerCase();
+      if (!target || ["_self", "_parent", "_top"].includes(target)) return;
+      background = false;
+    } else return;
+    e.preventDefault();
+    window.open("about:blank#TAB_REQUEST" + (background ? "bg" : "fg") + "&" + encodeURIComponent(link.href));
+  };
+  window.addEventListener("click", open);
+  window.addEventListener("auxclick", open);
+  // No autoscroll / primary selection paste when middle clicking a link.
+  window.addEventListener("mousedown", (e) => {
+    if (e.button === 1 && e.target instanceof Element && e.target.closest("a[href], area[href]")) e.preventDefault();
+  });
+})();
+"#;
+
 pub fn build_scripts(app: &AppConfig) -> Result<Vec<String>> {
-    let mut out = vec![SHORTCUTS_SCRIPT.to_owned()];
+    let mut out = vec![
+        SHORTCUTS_SCRIPT.to_owned(),
+        TABS_SCRIPT.replace("TAB_REQUEST", TAB_REQUEST),
+    ];
     for (i, style) in app.styles.iter().enumerate() {
         let css = fs::read_to_string(&style.path)
             .with_context(|| format!("cannot read style {}", style.path.display()))?;

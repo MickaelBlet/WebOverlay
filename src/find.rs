@@ -2,7 +2,8 @@
 //! `dist/header.html`) drives `FIND_JS`, run in the content page. Neither WebKit's find controller
 //! nor WebView2's find bar has whole word / regex matching, and the remote content has no IPC, so
 //! `Ctrl+F` / `F3` are caught natively (GTK `key-press-event`, WebView2 `AcceleratorKeyPressed`,
-//! which also hides the WebView2 find bar) and forwarded to the header.
+//! which also hides the WebView2 find bar) and forwarded to the header. The same hook catches the
+//! tab shortcuts (`Ctrl+T` / `Ctrl+W` / `Ctrl+Tab` / `Ctrl+PageDown` / `Ctrl+1`.. , `tabs`).
 
 use serde::{Deserialize, Serialize};
 use tauri::{Manager, Webview};
@@ -186,10 +187,15 @@ pub fn action(content: &Webview, action: &str, query: Option<Query>) -> Result<(
                 .map_err(|e| e.to_string())
         }
         _ => {
-            let _ = content.eval(format!("{FIND_JS}(null)"));
+            clear(content);
             content.set_focus().map_err(|e| e.to_string())
         }
     }
+}
+
+/// Removes the find highlights of `content` (a tab left with the find field open).
+pub fn clear(content: &Webview) {
+    let _ = content.eval(format!("{FIND_JS}(null)"));
 }
 
 fn header(content: &Webview) -> Option<Webview> {
@@ -213,9 +219,52 @@ enum Key {
     Open,
     /// `F3` / `Shift+F3`: next / previous match.
     Step(i8),
+    /// `Ctrl+T`: new tab.
+    NewTab,
+    /// `Ctrl+W`: closes the tab.
+    CloseTab,
+    /// `Ctrl+Tab` / `Ctrl+PageDown` (1), `Ctrl+Shift+Tab` / `Ctrl+PageUp` (-1).
+    CycleTab(i8),
+    /// `Ctrl+1`..`Ctrl+8` (0..7), `Ctrl+9` (the last tab: `usize::MAX`).
+    Tab(usize),
+}
+
+impl Key {
+    /// Tab shortcuts with `Ctrl` (`shift`: `Ctrl+Shift`), from a lowercase key name: `t`, `w`,
+    /// `tab`, `pagedown`, `pageup`, `1`..`9`.
+    fn tab_shortcut(name: &str, shift: bool) -> Option<Key> {
+        Some(match (name, shift) {
+            ("t", false) => Key::NewTab,
+            ("w", false) => Key::CloseTab,
+            ("tab", _) => Key::CycleTab(if shift { -1 } else { 1 }),
+            ("pagedown", false) => Key::CycleTab(1),
+            ("pageup", false) => Key::CycleTab(-1),
+            ("9", false) => Key::Tab(usize::MAX),
+            (digit, false) => {
+                Key::Tab(digit.parse::<usize>().ok().filter(|d| (1..9).contains(d))? - 1)
+            }
+            _ => return None,
+        })
+    }
 }
 
 fn key_pressed(content: &Webview, key: Key) {
+    let handle = content.app_handle();
+    let window = content.window().label().to_owned();
+    match key {
+        Key::NewTab => return crate::tabs::open_home_later(handle, &window),
+        Key::CloseTab => {
+            return crate::header::tab_action(handle, &window, "tab_close", None, None)
+        }
+        Key::CycleTab(step) => {
+            let action = if step > 0 { "tab_next" } else { "tab_prev" };
+            return crate::header::tab_action(handle, &window, action, None, None);
+        }
+        Key::Tab(n) => {
+            return crate::header::tab_action(handle, &window, "tab_index", None, Some(n))
+        }
+        Key::Open | Key::Step(_) => {}
+    }
     let Some(header) = header(content) else {
         return;
     };
@@ -225,12 +274,16 @@ fn key_pressed(content: &Webview, key: Key) {
             "window.weboverlay && window.weboverlay.find()".to_owned()
         }
         Key::Step(step) => format!("window.weboverlay && window.weboverlay.findStep({step})"),
+        _ => return,
     };
     let _ = header.eval(js);
 }
 
 /// Content page loaded: the header searches it again when its find field is open.
 pub fn page_loaded(content: &Webview) {
+    if !crate::header::is_active(content.app_handle(), content.label()) {
+        return;
+    }
     if let Some(header) = header(content) {
         let _ = header.eval("window.weboverlay && window.weboverlay.findRefresh()");
     }
@@ -264,26 +317,54 @@ mod linux {
                     | gdk::ModifierType::SHIFT_MASK
                     | gdk::ModifierType::MOD1_MASK);
             let keyval = event.keyval().to_lower();
-            let key =
-                if keyval == gdk::keys::constants::f && mods == gdk::ModifierType::CONTROL_MASK {
-                    Key::Open
-                } else if keyval == gdk::keys::constants::F3
-                    && !mods.contains(gdk::ModifierType::CONTROL_MASK)
-                {
-                    Key::Step(if mods.contains(gdk::ModifierType::SHIFT_MASK) {
-                        -1
-                    } else {
-                        1
-                    })
+            let ctrl = mods.contains(gdk::ModifierType::CONTROL_MASK);
+            let shift = mods.contains(gdk::ModifierType::SHIFT_MASK);
+            let alt = mods.contains(gdk::ModifierType::MOD1_MASK);
+            let name = {
+                use gdk::keys::constants as k;
+                match keyval {
+                    k::Tab | k::ISO_Left_Tab | k::KP_Tab => Some("tab".to_owned()),
+                    k::Page_Down | k::KP_Page_Down => Some("pagedown".to_owned()),
+                    k::Page_Up | k::KP_Page_Up => Some("pageup".to_owned()),
+                    // Digits by hardware key too: `Ctrl+&` is `Ctrl+1` on an AZERTY layout.
+                    _ => keyval
+                        .to_unicode()
+                        .filter(char::is_ascii_alphanumeric)
+                        .or_else(|| digit_of(event.hardware_keycode()))
+                        .map(String::from),
+                }
+            };
+            let tab = (ctrl && !alt)
+                .then(|| name.as_deref().and_then(|n| Key::tab_shortcut(n, shift)))
+                .flatten();
+            let key = if let Some(key) = tab {
+                key
+            } else if keyval == gdk::keys::constants::f && mods == gdk::ModifierType::CONTROL_MASK {
+                Key::Open
+            } else if keyval == gdk::keys::constants::F3
+                && !mods.contains(gdk::ModifierType::CONTROL_MASK)
+            {
+                Key::Step(if mods.contains(gdk::ModifierType::SHIFT_MASK) {
+                    -1
                 } else {
-                    return Propagation::Proceed;
-                };
+                    1
+                })
+            } else {
+                return Propagation::Proceed;
+            };
             let content = content.clone();
             // Outside the GTK handler: Tauri calls may need the webview's lock.
             glib::MainContext::default()
                 .spawn_local(async move { super::key_pressed(&content, key) });
             Propagation::Stop
         });
+    }
+
+    /// Digit of the top row key with X11 / evdev keycode `code` (`1` = 10 .. `9` = 18).
+    fn digit_of(code: u16) -> Option<char> {
+        (10..=18)
+            .contains(&code)
+            .then(|| char::from(b'1' + (code - 10) as u8))
     }
 }
 
@@ -295,7 +376,8 @@ mod webview2 {
         ICoreWebView2Controller, COREWEBVIEW2_KEY_EVENT_KIND, COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN,
     };
     use windows::Win32::UI::Input::KeyboardAndMouse::{
-        GetKeyState, VIRTUAL_KEY, VK_CONTROL, VK_F, VK_F3, VK_MENU, VK_SHIFT,
+        GetKeyState, VIRTUAL_KEY, VK_CONTROL, VK_F, VK_F3, VK_MENU, VK_NEXT, VK_PRIOR, VK_SHIFT,
+        VK_T, VK_TAB, VK_W,
     };
 
     use super::Key;
@@ -315,7 +397,22 @@ mod webview2 {
             }
             let down = |key: VIRTUAL_KEY| unsafe { GetKeyState(i32::from(key.0)) } < 0;
             let (ctrl, shift, alt) = (down(VK_CONTROL), down(VK_SHIFT), down(VK_MENU));
-            let key = if vk == u32::from(VK_F.0) && ctrl && !shift && !alt {
+            let name = match VIRTUAL_KEY(vk as u16) {
+                VK_T => Some("t".to_owned()),
+                VK_W => Some("w".to_owned()),
+                VK_TAB => Some("tab".to_owned()),
+                VK_NEXT => Some("pagedown".to_owned()),
+                VK_PRIOR => Some("pageup".to_owned()),
+                // Top row digits, whatever the layout.
+                _ if (0x31..=0x39).contains(&vk) => Some(char::from(vk as u8).to_string()),
+                _ => None,
+            };
+            let tab = (ctrl && !alt)
+                .then(|| name.as_deref().and_then(|n| Key::tab_shortcut(n, shift)))
+                .flatten();
+            let key = if let Some(key) = tab {
+                key
+            } else if vk == u32::from(VK_F.0) && ctrl && !shift && !alt {
                 Key::Open
             } else if vk == u32::from(VK_F3.0) && !ctrl && !alt {
                 Key::Step(if shift { -1 } else { 1 })
@@ -334,5 +431,28 @@ mod webview2 {
         if let Err(e) = unsafe { controller.add_AcceleratorKeyPressed(&handler, &mut 0) } {
             eprintln!("weboverlay: cannot catch the find shortcuts: {e}");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tab_shortcuts() {
+        assert!(matches!(Key::tab_shortcut("t", false), Some(Key::NewTab)));
+        assert!(matches!(
+            Key::tab_shortcut("tab", true),
+            Some(Key::CycleTab(-1))
+        ));
+        assert!(matches!(Key::tab_shortcut("1", false), Some(Key::Tab(0))));
+        assert!(matches!(Key::tab_shortcut("8", false), Some(Key::Tab(7))));
+        assert!(matches!(
+            Key::tab_shortcut("9", false),
+            Some(Key::Tab(usize::MAX))
+        ));
+        assert!(Key::tab_shortcut("0", false).is_none());
+        assert!(Key::tab_shortcut("t", true).is_none());
+        assert!(Key::tab_shortcut("f", false).is_none());
     }
 }

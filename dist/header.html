@@ -112,6 +112,40 @@
   #page.finding > :not(#find) { display: none !important; }
   #failure { width: auto; height: 22px; align-self: center; padding: 0 8px; gap: 6px; display: flex; align-items: center; color: var(--close); font-weight: 600; }
   #page.failed > #title, #page.failed > #url { display: none; }
+  #tabs { flex: 1; min-width: 0; height: 100%; display: flex; align-items: center; gap: 2px; }
+  #page.tabbed { justify-content: flex-start; padding: 0 4px; }
+  #page.tabbed > :not(#tabs, #url-input, #find, #failure) { display: none !important; }
+  #page.tabbed > #failure { flex: none; }
+  .tab {
+    flex: 0 1 200px;
+    min-width: 48px;
+    height: 24px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 0 2px 0 8px;
+    border-radius: 6px;
+    line-height: normal;
+  }
+  .tab:hover { background: var(--hover); }
+  .tab.active { background: var(--active); }
+  .tab img, .tab .tab-globe { width: 14px; height: 14px; flex: none; object-fit: contain; }
+  .tab .tab-globe { color: var(--muted); }
+  .tab-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  .tab.active .tab-title { font-weight: 600; }
+  .tab.failed .tab-title { color: var(--close); }
+  .tab button { width: 18px; height: 18px; flex: none; border-radius: 4px; }
+  .tab button svg { width: 10px; height: 10px; }
+  .tab:not(.active):not(:hover) button { visibility: hidden; }
+  #tab-new { flex: none; }
+  /* Maximized: tabs reach the top screen edge (same look, transparent borders clicked too). */
+  body.maximized .tab, body.maximized #tab-new {
+    height: 100%;
+    border-top: 3px solid transparent;
+    border-bottom: 2px solid transparent;
+    background-clip: padding-box;
+    border-radius: 6px / 9px;
+  }
   #zoom { width: 40px; border-radius: 6px; font-variant-numeric: tabular-nums; font-size: 11px; }
   .sep { width: 1px; height: 16px; margin: 0 4px; background: var(--border); flex: none; }
   .win button { width: 40px; height: 29px; border-radius: 0; }
@@ -162,6 +196,7 @@
     </button>
     <span id="title" data-item="title"></span>
     <span id="url" data-item="url"></span>
+    <div id="tabs" hidden></div>
     <input id="url-input" type="text" spellcheck="false" autocomplete="off" hidden>
     <div id="find" hidden>
       <div id="find-field">
@@ -354,8 +389,94 @@
   $("page").addEventListener("contextmenu", (e) => {
     if (e.target === input) return;
     e.preventDefault();
+    const tab = e.target.closest(".tab");
+    if (tab && Number(tab.dataset.id) !== activeTab) invoke("tab_select", { tab: Number(tab.dataset.id) });
     // Position needed on Wayland: a menu without one has no parent window.
     invoke("page_menu", { at: [e.clientX, e.clientY] });
+  });
+
+  // Tabs (more than one): favicon + title + close button, `+` at the end. Rebuilt on update.
+  const tabsBox = $("tabs");
+  let activeTab = null;
+  const GLOBE = '<svg class="tab-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>';
+  const CLOSE = '<svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>';
+  // `{ favicon, el }`: the image, replaced by the globe when it fails to load.
+  const globe = () => {
+    const tpl = document.createElement("template");
+    tpl.innerHTML = GLOBE;
+    return tpl.content.firstChild;
+  };
+  const tabIcon = (url) => {
+    const icon = { favicon: url, el: null };
+    if (!url || hideFavicon) {
+      icon.el = globe();
+      return icon;
+    }
+    const img = document.createElement("img");
+    img.alt = "";
+    img.addEventListener("error", () => {
+      icon.el = globe();
+      img.replaceWith(icon.el);
+    });
+    img.src = url;
+    icon.el = img;
+    return icon;
+  };
+  // Favicon element of each tab kept across updates (no reload / flicker).
+  const tabIcons = new Map();
+  const renderTabs = (tabs, active) => {
+    const tabbed = tabs.length > 1;
+    tabsBox.hidden = !tabbed;
+    $("page").classList.toggle("tabbed", tabbed);
+    if (!tabbed) {
+      tabsBox.replaceChildren();
+      tabIcons.clear();
+      return;
+    }
+    const items = tabs.map((t) => {
+      const el = document.createElement("div");
+      el.className = "tab";
+      el.classList.toggle("active", t.id === active);
+      el.classList.toggle("failed", t.failed);
+      el.dataset.id = t.id;
+      el.title = t.title ? `${t.title}\n${t.url}` : t.url;
+      let icon = tabIcons.get(t.id);
+      if (!icon || icon.favicon !== t.favicon) {
+        icon = tabIcon(t.favicon);
+        tabIcons.set(t.id, icon);
+      }
+      const title = document.createElement("span");
+      title.className = "tab-title";
+      title.textContent = t.title || t.url;
+      const close = document.createElement("button");
+      close.title = "Close tab (Ctrl+W)";
+      close.innerHTML = CLOSE;
+      close.dataset.close = "";
+      el.append(icon.el, title, close);
+      return el;
+    });
+    const ids = new Set(tabs.map((t) => t.id));
+    for (const id of tabIcons.keys()) if (!ids.has(id)) tabIcons.delete(id);
+    const add = document.createElement("button");
+    add.id = "tab-new";
+    add.title = "New tab (Ctrl+T)";
+    add.innerHTML = '<svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>';
+    tabsBox.replaceChildren(...items, add);
+  };
+  tabsBox.addEventListener("click", (e) => {
+    if (e.target.closest("#tab-new")) return invoke("tab_new");
+    const tab = e.target.closest(".tab");
+    if (!tab) return;
+    const id = Number(tab.dataset.id);
+    invoke(e.target.closest("[data-close]") ? "tab_close" : "tab_select", { tab: id });
+  });
+  // Middle click closes a tab (no autoscroll).
+  tabsBox.addEventListener("mousedown", (e) => {
+    if (e.button === 1) e.preventDefault();
+  });
+  tabsBox.addEventListener("auxclick", (e) => {
+    const tab = e.button === 1 && e.target.closest(".tab");
+    if (tab) invoke("tab_close", { tab: Number(tab.dataset.id) });
   });
 
   window.weboverlay = {
@@ -390,7 +511,18 @@
       input.focus();
       input.select();
     },
-    update({ title, url, favicon, zoom, maximized, downloads, downloads_badge, failure }) {
+    update({ tabs, active, title, url, favicon, zoom, maximized, downloads, downloads_badge, failure }) {
+      if (activeTab !== null && active !== activeTab) {
+        // Another tab: its page has no find highlights, the URL field is for the old one.
+        if (!findBar.hidden) {
+          findBar.hidden = true;
+          $("page").classList.remove("finding");
+          findSeq++;
+        }
+        stopEditing();
+      }
+      activeTab = active;
+      renderTabs(tabs, active);
       pageUrl = url;
       const dl = document.querySelector('[data-item="downloads"]');
       dl.hidden = hidden.has("downloads") || !downloads;
@@ -421,16 +553,37 @@
 
   // Empty header area moves the window; double click toggles maximize.
   document.body.addEventListener("mousedown", (e) => {
-    if (e.button !== 0 || e.target.closest("button, input, #find")) return;
+    if (e.button !== 0 || e.target.closest("button, input, #find, .tab")) return;
     if (e.detail === 2) invoke("toggle_maximize");
     else invoke("start_dragging");
   });
+
+  // Tab shortcuts, also from the URL and find fields (capture phase).
+  window.addEventListener("keydown", (e) => {
+    if (!e.ctrlKey || e.altKey || e.metaKey) return;
+    let action, index;
+    if (e.key === "Tab" || e.key === "PageDown" || e.key === "PageUp") {
+      action = e.key === "PageUp" || (e.key === "Tab" && e.shiftKey) ? "tab_prev" : "tab_next";
+    } else if (e.shiftKey) return;
+    else if (e.key.toLowerCase() === "t") action = "tab_new";
+    else if (e.key.toLowerCase() === "w") action = "tab_close";
+    else if (/^Digit[1-9]$/.test(e.code)) {
+      const n = Number(e.code.slice(5));
+      action = "tab_index";
+      index = n === 9 ? Number.MAX_SAFE_INTEGER : n - 1;
+    }
+    if (!action) return;
+    e.preventDefault();
+    e.stopPropagation();
+    invoke(action, index === undefined ? {} : { index });
+  }, true);
 
   window.addEventListener("keydown", (e) => {
     let action;
     if (e.altKey && e.key === "ArrowLeft") action = "back";
     else if (e.altKey && e.key === "ArrowRight") action = "forward";
     else if (e.key === "F5" || (e.ctrlKey && e.key.toLowerCase() === "r")) action = "reload";
+
     else if (e.ctrlKey && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "f") {
       e.preventDefault();
       return window.weboverlay.find();

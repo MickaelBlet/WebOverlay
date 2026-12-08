@@ -13,7 +13,7 @@ replaced by the header:
 | Reload | `F5` / `Ctrl+R` |
 | Home | Back to the config `url` |
 | Find in page | `Ctrl+F` replaces the title with a find field: Match Case `Aa` (`Alt+C`), Match Whole Word `ab` (`Alt+W`), Use Regular Expression `.*` (JavaScript syntax, `Alt+R`), match counter; `Enter` / `Shift+Enter` or `F3` / `Shift+F3` for next / previous, `Esc` closes. Hidden text, iframes and shadow DOM are not searched |
-| Favicon, title, URL | Current page; drag the header to move the window, double click to maximize, right click for `Copy URL` / `Edit URL…` (`Enter` opens the typed URL, `https://` added when missing; `Esc` cancels) |
+| Favicon, title, URL | Current page (the [tabs](#tabs) once there are two); drag the header to move the window, double click to maximize, right click for `Copy URL` / `Edit URL…` (`Enter` opens the typed URL, `https://` added when missing; `Esc` cancels) |
 | Zoom − / % / + | Page zoom; the percentage resets it to the config `zoom` |
 | Downloads | Shown after the first download, opens the downloads window; a blue dot while a download is in progress, a green one when a download ended since the window was last opened (downloads opened automatically included) |
 | Vault (key) | Fill the saved login, or open the [vault](vault.md) |
@@ -24,6 +24,24 @@ replaced by the header:
 
 Hide items with `[app.header] hide`, change its colors with `color` / `text_color`
 ([Configuration](configuration.md)).
+
+## Tabs
+
+<p align="center"><img src="images/header-tabs.svg" alt="Header with tabs"></p>
+
+- Middle click or `Ctrl+click` on a link opens it in a new tab next to the current one and
+  switches to it (`Shift+middle click` / `Ctrl+Shift+click`: in the background); a link with a
+  target (`target="_blank"`) opens in a new tab too. Pages that handle the click themselves keep
+  their behavior.
+- With two tabs or more, the header shows them in place of the title and URL: click to switch,
+  middle click or `×` to close, `+` for a new tab on the config `url`; the tooltip shows the title
+  and URL, right click the `Copy URL` / `Edit URL…` menu of the tab.
+  Maximized, the tabs reach the top edge of the screen (click them by throwing the mouse up).
+- Shortcuts (page or header focused): `Ctrl+T` new tab, `Ctrl+W` close the tab (the last tab stays),
+  `Ctrl+Tab` / `Ctrl+PageDown` next, `Ctrl+Shift+Tab` / `Ctrl+PageUp` previous, `Ctrl+1`..`Ctrl+8`
+  tab 1..8, `Ctrl+9` last tab.
+- Each tab keeps its zoom; the window title and icon follow the active tab. Tabs are not restored
+  when the app restarts.
 
 ## Icons and taskbar
 
@@ -60,8 +78,9 @@ the running app is grouped with it.
 
 ## Links and popups
 
-- Pages on `allowed_hosts` stay in the app; popups on these hosts open in a plain window
-  (`window.opener` kept, so OAuth logins work).
+- Pages on `allowed_hosts` stay in the app; links with a target open in a [tab](#tabs);
+  `window.open` popups on these hosts open in a plain window (`window.opener` kept, so OAuth
+  logins work).
 - Other links and popups open in the system browser, except downloads: the URL is fetched once,
   without cookies, and a download stays in the app.
 - Remote pages get no access to the app (no Tauri IPC).

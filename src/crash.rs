@@ -111,7 +111,7 @@ fn repeated(last: &mut Vec<(String, Instant)>, label: &str, now: Instant) -> boo
 }
 
 fn is_content(webview: &Webview) -> bool {
-    webview.label() == window::content_label(webview.window().label())
+    window::parse_content_label(webview.label()).is_some()
 }
 
 /// Main thread, outside the crash event.
@@ -148,11 +148,7 @@ fn recover(webview: &Webview, failure: Failure, reload: bool, url: Option<tauri:
             None => webview.reload(),
         };
     } else if is_content(webview) {
-        header::set_failure(
-            webview.app_handle(),
-            webview.window().label(),
-            Some(failure),
-        );
+        header::set_failure(webview.app_handle(), webview.label(), Some(failure));
     }
 }
 
@@ -162,7 +158,7 @@ fn responsive(webview: &Webview, ok: bool) {
         return;
     }
     let handle = webview.app_handle();
-    let label = webview.window().label().to_owned();
+    let label = webview.label().to_owned();
     if ok {
         lock(&UNRESPONSIVE).retain(|(l, _)| *l != label);
         if header::failure(handle, &label) == Some(Failure::Unresponsive) {

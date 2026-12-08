@@ -14,6 +14,7 @@ mod launcher;
 #[cfg(target_os = "linux")]
 mod linux;
 mod schema;
+mod tabs;
 mod vault;
 mod window;
 

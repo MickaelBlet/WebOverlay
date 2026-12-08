@@ -26,7 +26,7 @@ use crate::config::{Config, VaultFill};
 use crate::editor;
 use crate::header;
 use crate::icon;
-use crate::window::{self, show_when_loaded, theme_color, AppWindow, PAGE_BG};
+use crate::window::{show_when_loaded, theme_color, AppWindow, PAGE_BG};
 
 /// Contains `:`, so it can't clash with an app window label (`[A-Za-z0-9_-]+`).
 pub const VAULT_LABEL: &str = "weboverlay:vault";
@@ -421,7 +421,7 @@ fn current(webview: &Webview) -> Result<Current, String> {
     if let Some((label, app)) = header::first_app(handle) {
         return Ok(Current {
             id: app_id(&app),
-            content: handle.get_webview(&window::content_label(&label)),
+            content: crate::tabs::active_content(handle, &label),
             home: app.config.url.origin().ascii_serialization(),
         });
     }
