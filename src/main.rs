@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod browser;
 mod config;
 mod crash;
 #[cfg(target_os = "linux")]
@@ -14,6 +15,7 @@ mod launcher;
 #[cfg(target_os = "linux")]
 mod linux;
 mod schema;
+mod settings;
 mod tabs;
 mod vault;
 mod window;
@@ -178,9 +180,11 @@ pub fn load_app(config_path: &Path, maximized: bool) -> Result<Arc<AppWindow>> {
     Ok(Arc::new(AppWindow {
         config: app,
         scripts,
+        icon_url: icon.as_ref().and_then(icon::data_url),
         icon,
         profile_dir,
         config_path: absolute_config,
+        web: false,
     }))
 }
 
@@ -237,7 +241,9 @@ fn main() -> ExitCode {
             launcher::launcher_forget_recent,
             launcher::launcher_forget,
             launcher::launcher_desktop,
-            launcher::launcher_window,
+            launcher::launcher_browse,
+            launcher::launcher_settings,
+            launcher::launcher_set_search,
             download::downloads_list,
             download::downloads_action,
             vault::vault_list,
@@ -252,7 +258,7 @@ fn main() -> ExitCode {
             match launch.mode {
                 Mode::Apps => {}
                 Mode::Edit => editor::open(app.handle())?,
-                Mode::Launcher => launcher::open(app.handle())?,
+                Mode::Launcher => window::open_browser(app.handle())?,
             }
             if let Some(window) = launch.app {
                 window::open(app.handle(), window)?;

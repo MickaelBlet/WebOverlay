@@ -50,11 +50,11 @@ Hide items with `[app.header] hide`, change its colors with `color` / `text_colo
 - Windows: one taskbar button per app; a pinned app relaunches with its config and its icon.
 - Linux: each app has its own window class, `weboverlay-<name>` (`name` of the config: X11
   `WM_CLASS`, Wayland `app_id`), so a `.desktop` file can give it its own launcher, dock / taskbar
-  entry and icon (the launcher and `--edit` keep `weboverlay`).
+  entry and icon (the browser window and `--edit` keep `weboverlay`).
 
 ### Linux desktop shortcut
 
-The [launcher](launcher.md) creates it for you: app menu → `Create desktop shortcut`. To write
+The [home page](browser.md#home-page) creates it for you: app menu → `Create desktop shortcut`. To write
 it by hand, save it as `~/.local/share/applications/weboverlay-<name>.desktop` (the file name matters on
 Wayland), e.g. for `name = "gmail"`:
 

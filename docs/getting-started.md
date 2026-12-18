@@ -15,9 +15,9 @@ Windows needs WebView2, preinstalled on Windows 10/11.
 
 ## First launch
 
-`weboverlay` without arguments opens the [launcher](launcher.md). Click `+` (New config…) to create a
-config from a commented example: it opens in the [editor](editor.md). Set `name` and `url`, save, then
-Restart (or open the app from the launcher).
+`weboverlay` without arguments opens the [browser window](browser.md) on its home page. Click `+`
+(New config…) to create a config from a commented example: it opens in the [editor](editor.md). Set
+`name` and `url`, save, then Restart (or open the app from the home page or the bookmarks bar).
 
 A minimal config:
 
@@ -32,7 +32,7 @@ See [Configuration](configuration.md) for every key.
 ## Command line
 
 ```sh
-weboverlay                                  # launcher
+weboverlay                                  # browser window (apps in tabs)
 weboverlay --config <path>                  # open the app of this config
 weboverlay --config <path> --edit           # open only the editor (works with a missing or invalid config)
 weboverlay --list                           # print the app of the config
@@ -56,7 +56,8 @@ Under `<local data dir>/weboverlay/` (`~/.local/share/weboverlay`, `%LOCALAPPDAT
 | Path | Contents |
 | ---- | -------- |
 | `profiles/<app name>` | Browser profile of the app (cookies, storage); configs with the same `name` share it |
-| `recent.json` | Recently opened apps (launcher) |
-| `configs.json` | Configs created or imported in the launcher |
-| `icons/` | Cached favicons (launcher tiles, Windows pinned icons) |
+| `profiles/.browser` | Profile of the browser window's header and home page |
+| `recent.json` | Recently opened apps (home page, bookmarks) |
+| `configs.json` | Configs created or imported from the home page |
+| `icons/` | Cached favicons (home page tiles, bookmarks, Windows pinned icons) |
 | `vault/` | Login lists of the [vault](vault.md) (no passwords, except with `--password-store=basic`) |

@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 use serde::Serialize;
 use tauri::{AppHandle, Manager, Url, Webview};
 
+use crate::browser::{self, Bookmark};
 use crate::config::{HeaderConfig, HexColor, ZOOM_MAX, ZOOM_MIN};
 use crate::crash;
 use crate::download;
@@ -18,6 +19,12 @@ use crate::vault;
 use crate::window::{self, AppWindow};
 
 const ZOOM_STEP: f64 = 0.1;
+
+static HEADER_DEFAULT: HeaderConfig = HeaderConfig {
+    color: None,
+    text_color: None,
+    hide: Vec::new(),
+};
 
 /// Evaluated in the content page: best declared icon, else `/favicon.ico`.
 const FAVICON_JS: &str = r#"(() => {
@@ -39,12 +46,13 @@ const FAVICON_JS: &str = r#"(() => {
 })()"#;
 
 struct WindowState {
-    app: Arc<AppWindow>,
-    /// Configured `icon` (`data:` URL), shown instead of the page favicons.
-    icon: Option<String>,
+    /// App of an app window, `None` for the browser window (apps per tab: `Tab::app`).
+    app: Option<Arc<AppWindow>>,
     tabs: Tabs,
     /// Favicon last handed to `icon::update` (the window icon follows the active tab).
     window_favicon: String,
+    /// Browser window: its bookmarks bar.
+    bookmarks: Vec<Bookmark>,
 }
 
 impl WindowState {
@@ -67,6 +75,8 @@ pub struct States(Mutex<HashMap<String, WindowState>>);
 #[derive(Serialize)]
 struct TabState<'a> {
     id: u64,
+    /// Home page of the browser window.
+    home: bool,
     title: &'a str,
     url: &'a str,
     favicon: &'a str,
@@ -88,6 +98,12 @@ struct HeaderState<'a> {
     downloads_badge: Option<&'static str>,
     /// Failure message, shown with a reload button.
     failure: Option<&'static str>,
+    /// Browser window: the active tab is a home page.
+    home: bool,
+    /// Browser window: the active tab is a web tab (`browser::web_app`).
+    web: bool,
+    /// Browser window: `[app.header]` of the active tab (default theme for a home page).
+    theme: Option<HeaderSetup<'a>>,
 }
 
 #[derive(Serialize)]
@@ -96,11 +112,22 @@ struct HeaderSetup<'a> {
     vars: Vec<(&'static str, String)>,
     color_scheme: Option<&'static str>,
     hide: &'a [crate::config::HeaderItem],
+    /// Browser layout (tab strip, toolbar, bookmarks bar).
+    browser: bool,
 }
 
 /// Initialization script of the header webview: `window.weboverlaySetup`, applied by the page
 /// before its first paint.
-pub fn setup_script(config: &HeaderConfig) -> String {
+pub fn setup_script(config: &HeaderConfig, browser: bool) -> String {
+    let setup = HeaderSetup {
+        browser,
+        ..theme(config)
+    };
+    let json = serde_json::to_string(&setup).expect("setup serializes");
+    format!("window.weboverlaySetup = {json};")
+}
+
+fn theme(config: &HeaderConfig) -> HeaderSetup<'_> {
     let hex = |c: HexColor| format!("#{:02x}{:02x}{:02x}", c.0, c.1, c.2);
     let mut vars = Vec::new();
     let mut color_scheme = None;
@@ -124,20 +151,19 @@ pub fn setup_script(config: &HeaderConfig) -> String {
             ("--border", fg.rgba(0.15)),
         ]);
     }
-    let setup = HeaderSetup {
+    HeaderSetup {
         vars,
         color_scheme,
         hide: &config.hide,
-    };
-    let json = serde_json::to_string(&setup).expect("setup serializes");
-    format!("window.weboverlaySetup = {json};")
+        browser: false,
+    }
 }
 
-pub fn register(handle: &AppHandle, label: &str, app: Arc<AppWindow>) {
+pub fn register(handle: &AppHandle, label: &str, app: Option<Arc<AppWindow>>) {
     let state = WindowState {
-        icon: app.icon.as_ref().and_then(icon::data_url),
         tabs: Tabs::default(),
         window_favicon: String::new(),
+        bookmarks: Vec::new(),
         app,
     };
     lock(handle).insert(label.to_owned(), state);
@@ -156,17 +182,19 @@ fn lock(handle: &AppHandle) -> std::sync::MutexGuard<'_, HashMap<String, WindowS
         .unwrap_or_else(|e| e.into_inner())
 }
 
-/// Adds a tab on `url` to window `window` (`tabs::Tabs::insert`); its id.
+/// Adds a tab of `app` (`None`: home page) on `url` to window `window` (`tabs::Tabs::insert`);
+/// its id.
 pub fn add_tab(
     handle: &AppHandle,
     window: &str,
     url: &tauri::Url,
+    app: Option<Arc<AppWindow>>,
     place: Place,
     select: bool,
 ) -> Option<u64> {
     let mut states = lock(handle);
     let state = states.get_mut(window)?;
-    let tab = Tab::new(url, state.app.config.zoom);
+    let tab = Tab::new(url, app);
     let id = tab.id;
     state.tabs.insert(tab, place, select);
     Some(id)
@@ -256,14 +284,28 @@ fn update_window(handle: &AppHandle, window: &str) {
         let Some(tab) = state.tabs.active() else {
             return;
         };
-        let title = match &state.app.config.title {
-            Some(_) => None,
-            None if tab.title.is_empty() => Some(state.app.config.name.clone()),
-            None => Some(tab.title.clone()),
+        let fixed = state
+            .app
+            .as_ref()
+            .is_some_and(|app| app.config.title.is_some());
+        let title = match &tab.app {
+            _ if fixed => None,
+            _ if !tab.title.is_empty() => Some(tab.title.clone()),
+            Some(app) if app.web => Some(tab.url.clone()),
+            Some(app) => Some(app.config.title.clone().unwrap_or(app.config.name.clone())),
+            None => Some("WebOverlay".to_owned()),
         };
-        let favicon = (state.window_favicon != tab.favicon).then(|| {
-            state.window_favicon = tab.favicon.clone();
-            (tab.favicon.clone(), state.app.config.user_agent.clone())
+        // Browser: the configured icon of the active tab's app replaces its favicon.
+        let favicon = match &tab.app {
+            Some(app) if state.app.is_none() && app.icon_url.is_some() => {
+                format!("app:{}", app.config_path.display())
+            }
+            _ => tab.favicon.clone(),
+        };
+        let favicon = (state.window_favicon != favicon).then(|| {
+            state.window_favicon = favicon.clone();
+            let user_agent = tab.app.as_ref().and_then(|a| a.config.user_agent.clone());
+            (tab.favicon.clone(), user_agent)
         });
         (title, favicon)
     };
@@ -357,17 +399,74 @@ pub fn favicon(handle: &AppHandle, label: &str) -> Option<String> {
         .map(|t| t.favicon.clone())
 }
 
-/// App shown in window `label`.
-pub fn app(handle: &AppHandle, label: &str) -> Option<Arc<AppWindow>> {
-    lock(handle).get(label).map(|state| state.app.clone())
+/// App of app window `label` (`None` for the browser window).
+pub fn window_app(handle: &AppHandle, label: &str) -> Option<Arc<AppWindow>> {
+    lock(handle).get(label)?.app.clone()
 }
 
-/// The app window of this process (label, app): one app per process, popups aren't registered.
-pub fn first_app(handle: &AppHandle) -> Option<(String, Arc<AppWindow>)> {
-    lock(handle)
-        .iter()
-        .next()
-        .map(|(label, state)| (label.clone(), state.app.clone()))
+/// App of the active tab of window `label` (`None` for a home page).
+pub fn active_app(handle: &AppHandle, label: &str) -> Option<Arc<AppWindow>> {
+    lock(handle).get(label)?.tabs.active()?.app.clone()
+}
+
+/// App of content webview `label` (`None` for a home page).
+pub fn tab_app(handle: &AppHandle, label: &str) -> Option<Arc<AppWindow>> {
+    WindowState::tab(&mut lock(handle), label).and_then(|(tab, _)| tab.app.clone())
+}
+
+/// Content webview `label` is a home page (a tab without app).
+pub fn is_home_tab(handle: &AppHandle, label: &str) -> bool {
+    WindowState::tab(&mut lock(handle), label).is_some_and(|(tab, _)| tab.app.is_none())
+}
+
+/// A window of this process whose active tab shows an app (not a web tab): (window label, app).
+/// Popups aren't registered.
+pub fn current_app(handle: &AppHandle) -> Option<(String, Arc<AppWindow>)> {
+    lock(handle).iter().find_map(|(label, state)| {
+        let app = state.tabs.active()?.app.clone().filter(|app| !app.web)?;
+        Some((label.clone(), app))
+    })
+}
+
+/// `(title, URL)` of the page of content webview `label`.
+pub fn tab_page(handle: &AppHandle, label: &str) -> Option<(String, String)> {
+    WindowState::tab(&mut lock(handle), label).map(|(tab, _)| (tab.title.clone(), tab.url.clone()))
+}
+
+/// Replaces the bookmarks of window `label`; whether they changed.
+pub fn set_bookmarks(handle: &AppHandle, label: &str, bookmarks: Vec<Bookmark>) -> bool {
+    let mut states = lock(handle);
+    let Some(state) = states.get_mut(label) else {
+        return false;
+    };
+    let changed = state.bookmarks != bookmarks;
+    state.bookmarks = bookmarks;
+    changed
+}
+
+/// Bookmark `index` of window `label`.
+fn bookmark(handle: &AppHandle, label: &str, index: usize) -> Option<Bookmark> {
+    lock(handle).get(label)?.bookmarks.get(index).cloned()
+}
+
+/// Sends the bookmarks of the browser window `label` to its header (apart from `push_state`:
+/// their icons are big and rarely change).
+pub fn push_bookmarks(handle: &AppHandle, label: &str) {
+    if !browser::is_browser(label) {
+        return;
+    }
+    let Some(header) = handle.get_webview(&window::header_label(label)) else {
+        return;
+    };
+    let js = {
+        let states = lock(handle);
+        let Some(state) = states.get(label) else {
+            return;
+        };
+        let json = serde_json::to_string(&state.bookmarks).expect("bookmarks serialize");
+        format!("window.weboverlay && window.weboverlay.bookmarks({json})")
+    };
+    let _ = header.eval(js);
 }
 
 fn sanitize_favicon(url: &str) -> Option<String> {
@@ -393,9 +492,16 @@ pub fn push_state(handle: &AppHandle, label: &str) {
         let Some(tab) = state.tabs.active() else {
             return;
         };
-        let favicon =
-            |tab: &'_ Tab| -> String { state.icon.clone().unwrap_or_else(|| tab.favicon.clone()) };
+        // The configured icon replaces the page favicons.
+        let favicon = |tab: &'_ Tab| -> String {
+            tab.app
+                .as_ref()
+                .and_then(|app| app.icon_url.clone())
+                .unwrap_or_else(|| tab.favicon.clone())
+        };
         let favicons: Vec<String> = state.tabs.iter().map(favicon).collect();
+        let browser = state.app.is_none();
+        let active_favicon = favicon(tab);
         let header_state = HeaderState {
             tabs: state
                 .tabs
@@ -403,6 +509,7 @@ pub fn push_state(handle: &AppHandle, label: &str) {
                 .zip(&favicons)
                 .map(|(t, favicon)| TabState {
                     id: t.id,
+                    home: t.app.is_none(),
                     title: &t.title,
                     url: &t.url,
                     favicon,
@@ -412,12 +519,18 @@ pub fn push_state(handle: &AppHandle, label: &str) {
             active: tab.id,
             title: &tab.title,
             url: &tab.url,
-            favicon: state.icon.as_deref().unwrap_or(&tab.favicon),
+            favicon: &active_favicon,
             zoom: tab.zoom,
             maximized,
             downloads: download::started(),
             downloads_badge: download::badge(),
             failure: tab.failure.map(crash::Failure::message),
+            home: tab.app.is_none(),
+            web: tab.app.as_ref().is_some_and(|app| app.web),
+            theme: browser.then(|| match &tab.app {
+                Some(app) => theme(&app.config.header),
+                None => theme(&HEADER_DEFAULT),
+            }),
         };
         let json = serde_json::to_string(&header_state).expect("state serializes");
         format!("window.weboverlay && window.weboverlay.update({json})")
@@ -435,6 +548,8 @@ pub fn push_all(handle: &AppHandle) {
 
 const MENU_COPY_URL: &str = "header:copy_url:";
 const MENU_EDIT_URL: &str = "header:edit_url:";
+/// `header:bookmark:<index>:<window label>`.
+const MENU_BOOKMARK: &str = "header:bookmark:";
 
 /// Native context menu of the page title (the header webview is too small for an HTML one).
 fn page_menu(
@@ -443,26 +558,64 @@ fn page_menu(
     label: &str,
     at: Option<(f64, f64)>,
 ) -> tauri::Result<()> {
-    #[cfg(target_os = "linux")]
-    if native_menu::popup(handle, label) {
+    let items = vec![
+        (format!("{MENU_COPY_URL}{label}"), "Copy URL".to_owned()),
+        (format!("{MENU_EDIT_URL}{label}"), "Edit URL…".to_owned()),
+    ];
+    popup(handle, window, label, items, at)
+}
+
+/// Bookmarks from `start` on (those the bookmarks bar has no room for), as a native menu.
+fn bookmarks_menu(
+    handle: &AppHandle,
+    window: &tauri::Window,
+    label: &str,
+    start: usize,
+    at: Option<(f64, f64)>,
+) -> tauri::Result<()> {
+    let items: Vec<(String, String)> = lock(handle)
+        .get(label)
+        .map(|state| {
+            state
+                .bookmarks
+                .iter()
+                .enumerate()
+                .skip(start)
+                .map(|(i, b)| (format!("{MENU_BOOKMARK}{i}:{label}"), b.title.clone()))
+                .collect()
+        })
+        .unwrap_or_default();
+    if items.is_empty() {
         return Ok(());
     }
-    use tauri::menu::{Menu, MenuItem};
-    let copy = MenuItem::with_id(
-        handle,
-        format!("{MENU_COPY_URL}{label}"),
-        "Copy URL",
-        true,
-        None::<&str>,
-    )?;
-    let edit = MenuItem::with_id(
-        handle,
-        format!("{MENU_EDIT_URL}{label}"),
-        "Edit URL…",
-        true,
-        None::<&str>,
-    )?;
-    let menu = Menu::with_items(handle, &[&copy, &edit])?;
+    popup(handle, window, label, items, at)
+}
+
+/// Pops up a native menu of `(id, text)` items over the header of window `label`.
+fn popup(
+    handle: &AppHandle,
+    window: &tauri::Window,
+    label: &str,
+    items: Vec<(String, String)>,
+    at: Option<(f64, f64)>,
+) -> tauri::Result<()> {
+    #[cfg(target_os = "linux")]
+    let items = match native_menu::popup(handle, label, items) {
+        Ok(()) => return Ok(()),
+        Err(items) => items,
+    };
+    #[cfg(not(target_os = "linux"))]
+    let _ = label;
+    use tauri::menu::{IsMenuItem, Menu, MenuItem};
+    let items = items
+        .into_iter()
+        .map(|(id, text)| MenuItem::with_id(handle, id, text, true, None::<&str>))
+        .collect::<tauri::Result<Vec<_>>>()?;
+    let refs: Vec<&dyn IsMenuItem<tauri::Wry>> = items
+        .iter()
+        .map(|i| i as &dyn IsMenuItem<tauri::Wry>)
+        .collect();
+    let menu = Menu::with_items(handle, &refs)?;
     // Without a position, muda pops the GTK menu up on the root window, which
     // Wayland refuses ("doesn't have a parent"). The header sits at the window
     // origin, so its client coordinates are window coordinates.
@@ -490,6 +643,26 @@ fn menu_action(handle: &AppHandle, id: &str) {
             let _ = header.set_focus();
             let _ = header.eval("window.weboverlay && window.weboverlay.editUrl()");
         }
+    } else if let Some((index, label)) = id
+        .strip_prefix(MENU_BOOKMARK)
+        .and_then(|rest| rest.split_once(':'))
+    {
+        let bookmark = index.parse().ok().and_then(|i| bookmark(handle, label, i));
+        if let Some(bookmark) = bookmark {
+            if let Err(e) = browser::open_app(handle, label, &bookmark.config, false) {
+                notify(handle, label, &e);
+            }
+        }
+    }
+}
+
+/// Shows `message` (an error) in the header of window `label`.
+pub fn notify(handle: &AppHandle, label: &str, message: &str) {
+    if let Some(header) = handle.get_webview(&window::header_label(label)) {
+        let json = serde_json::to_string(message).expect("string serializes");
+        let _ = header.eval(format!(
+            "window.weboverlay && window.weboverlay.notify({json})"
+        ));
     }
 }
 
@@ -505,20 +678,22 @@ pub mod native_menu {
     use gtk::prelude::*;
     use tauri::{AppHandle, Manager, Webview};
 
-    use super::{menu_action, MENU_COPY_URL, MENU_EDIT_URL};
+    use super::menu_action;
     use crate::window;
 
     thread_local! {
-        /// Last right-click press on a header, consumed by `popup`.
+        /// Last left / right click press on a header, consumed by `popup`.
         static PRESS: RefCell<Option<gdk::Event>> = const { RefCell::new(None) };
     }
 
-    /// Records the right-click presses of the header webview (the page's `contextmenu`
-    /// event, and so the `page_menu` command, follows them).
+    /// Records the click presses of the header webview (the page's `contextmenu` / `click`
+    /// event, and so the `page_menu` / `bookmarks_menu` command, follows them).
     pub fn setup(header: &Webview) {
         let _ = header.with_webview(|webview| {
             webview.inner().connect_button_press_event(|_, event| {
-                if event.button() == 3 && event.event_type() == gdk::EventType::ButtonPress {
+                if matches!(event.button(), 1 | 3)
+                    && event.event_type() == gdk::EventType::ButtonPress
+                {
                     let event: &gdk::Event = event;
                     PRESS.with(|p| *p.borrow_mut() = Some(event.clone()));
                 }
@@ -527,17 +702,20 @@ pub mod native_menu {
         });
     }
 
-    /// Pops the menu up at the recorded press; `false` when there is none.
-    pub fn popup(handle: &AppHandle, label: &str) -> bool {
+    /// Pops the menu up at the recorded press; gives the items back when there is none.
+    pub fn popup(
+        handle: &AppHandle,
+        label: &str,
+        items: Vec<(String, String)>,
+    ) -> Result<(), Vec<(String, String)>> {
         // Commands run on the main thread, where the presses are recorded.
         if PRESS.with(|p| p.borrow().is_none()) {
-            return false;
+            return Err(items);
         }
         let Some(header) = handle.get_webview(&window::header_label(label)) else {
-            return false;
+            return Err(items);
         };
         let handle = handle.clone();
-        let label = label.to_owned();
         header
             .with_webview(move |webview| {
                 let Some(event) = PRESS.with(|p| p.borrow_mut().take()) else {
@@ -545,11 +723,9 @@ pub mod native_menu {
                 };
                 let widget = webview.inner();
                 let menu = gtk::Menu::new();
-                for (prefix, text) in [(MENU_COPY_URL, "Copy URL"), (MENU_EDIT_URL, "Edit URL…")]
-                {
-                    let item = gtk::MenuItem::with_label(text);
+                for (id, text) in items {
+                    let item = gtk::MenuItem::with_label(&text);
                     let handle = handle.clone();
-                    let id = format!("{prefix}{label}");
                     item.connect_activate(move |_| menu_action(&handle, &id));
                     menu.append(&item);
                 }
@@ -569,25 +745,8 @@ pub mod native_menu {
                 });
                 menu.popup_at_pointer(Some(&event));
             })
-            .is_ok()
+            .map_err(|_| Vec::new())
     }
-}
-
-/// URL typed in the header: http(s) only, `https://` added when there is no scheme.
-fn typed_url(text: &str) -> Option<Url> {
-    let text = text.trim();
-    if text.is_empty() {
-        return None;
-    }
-    let url = if text.contains("://") {
-        Url::parse(text).ok()?
-    } else {
-        Url::parse(&format!("https://{text}")).ok()?
-    };
-    if !matches!(url.scheme(), "http" | "https") {
-        return None;
-    }
-    url.host().is_some().then_some(url)
 }
 
 mod clipboard {
@@ -678,6 +837,7 @@ pub fn header_action(
     at: Option<(f64, f64)>,
     tab: Option<u64>,
     index: Option<usize>,
+    background: Option<bool>,
 ) -> Result<(), String> {
     let window = webview.window();
     let label = window.label().to_owned();
@@ -686,7 +846,20 @@ pub fn header_action(
     }
     let handle = webview.app_handle();
     let content = tabs::active_content(handle, &label).ok_or("no content webview")?;
+    let app = active_app(handle, &label);
     let result = match action.as_str() {
+        "bookmark" => {
+            let bookmark = index
+                .and_then(|i| bookmark(handle, &label, i))
+                .ok_or("unknown bookmark")?;
+            return browser::open_app(
+                handle,
+                &label,
+                &bookmark.config,
+                background.unwrap_or(false),
+            );
+        }
+        "bookmarks_menu" => bookmarks_menu(handle, &window, &label, index.unwrap_or(0), at),
         "tab_new" => {
             tabs::open_home_later(handle, &label);
             Ok(())
@@ -716,17 +889,27 @@ pub fn header_action(
             }
             _ => content.reload(),
         },
-        "home" => {
-            let home = lock(handle).get(&label).map(|s| s.app.config.url.clone());
-            match home {
-                Some(url) => content.navigate(url),
-                None => Ok(()),
+        "home" => match &app {
+            // A web tab has no home page of its own: the browser one.
+            Some(app) if app.web => {
+                let id = active_tab(handle, &label).ok_or("no tab")?;
+                browser::replace_later(handle, &label, id, None);
+                Ok(())
             }
+            Some(app) => content.navigate(app.config.url.clone()),
+            None => content.reload(),
+        },
+        // Browser home tab: the address or search opens in a web tab.
+        "navigate" if app.is_none() => {
+            return browser::open_web(handle, &label, url.as_deref().unwrap_or_default(), false);
         }
         "navigate" => {
-            let url = url.as_deref().and_then(typed_url).ok_or("invalid URL")?;
+            let text = url.as_deref().unwrap_or_default();
+            let url = crate::settings::resolve_input(text, &crate::settings::load().search_url)
+                .ok_or("type an address or a search")?;
             content.navigate(url)
         }
+        "create_app" => return browser::create_app(&webview, &label),
         "find" | "find_close" => return crate::find::action(&content, &action, find),
         "page_menu" => page_menu(handle, &window, &label, at),
         "external" => {
@@ -739,8 +922,8 @@ pub fn header_action(
             let zoom = {
                 let mut states = lock(handle);
                 let state = states.get_mut(&label).ok_or("unknown window")?;
-                let reset = state.app.config.zoom;
                 let tab = state.tabs.active_mut().ok_or("no tab")?;
+                let reset = tab.app.as_ref().map_or(1.0, |app| app.config.zoom);
                 tab.zoom = match action.as_str() {
                     "zoom_in" => next_zoom(tab.zoom, 1),
                     "zoom_out" => next_zoom(tab.zoom, -1),
@@ -760,6 +943,11 @@ pub fn header_action(
             }
             Ok(())
         }
+        // Browser window: the editor of the tab's config, in its own process.
+        "edit" if browser::is_browser(&label) => {
+            let app = app.filter(|app| !app.web).ok_or("no config on this page")?;
+            return crate::launcher::spawn_editor(app.config_path.clone());
+        }
         "edit" => {
             editor::open_later(handle);
             Ok(())
@@ -769,10 +957,7 @@ pub fn header_action(
             Ok(())
         }
         "vault" => {
-            let app = lock(handle)
-                .get(&label)
-                .map(|s| s.app.clone())
-                .ok_or("unknown window")?;
+            let app = app.filter(|app| !app.web).ok_or("no vault on this page")?;
             vault::button(handle, &content, app);
             Ok(())
         }
@@ -791,21 +976,6 @@ pub fn header_action(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn typed_urls() {
-        let url = |s| typed_url(s).map(|u| u.to_string());
-        assert_eq!(url(" example.com/a "), Some("https://example.com/a".into()));
-        assert_eq!(
-            url("localhost:8000"),
-            Some("https://localhost:8000/".into())
-        );
-        assert_eq!(url("http://x.org"), Some("http://x.org/".into()));
-        assert_eq!(url("file:///etc/passwd"), None);
-        assert_eq!(url("javascript://x"), None);
-        assert_eq!(url("javascript:alert(1)"), None);
-        assert_eq!(url(""), None);
-    }
 
     #[test]
     fn favicon_only_image_safe_urls() {
@@ -827,15 +997,15 @@ mod tests {
             text_color: None,
             hide: vec![crate::config::HeaderItem::Zoom],
         };
-        let js = setup_script(&config);
+        let js = setup_script(&config, false);
         assert!(js.contains(r##"["--bg","#1e3a8a"]"##), "{js}");
         assert!(js.contains(r##"["--fg","#f3f4f6"]"##), "{js}");
         assert!(js.contains(r#""color_scheme":"dark""#), "{js}");
         assert!(js.contains(r#""hide":["zoom"]"#), "{js}");
-        let js = setup_script(&HeaderConfig::default());
+        let js = setup_script(&HeaderConfig::default(), true);
         assert_eq!(
             js,
-            r#"window.weboverlaySetup = {"vars":[],"color_scheme":null,"hide":[]};"#
+            r#"window.weboverlaySetup = {"vars":[],"color_scheme":null,"hide":[],"browser":true};"#
         );
     }
 

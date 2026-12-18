@@ -2,12 +2,14 @@
 //! active one shown. The tab list lives in the header state (`header::WindowState`).
 
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 
 use tauri::{AppHandle, Manager, Url, Webview};
 
+use crate::browser;
 use crate::crash;
 use crate::header;
-use crate::window;
+use crate::window::{self, AppWindow};
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
 
@@ -22,6 +24,8 @@ pub enum Place {
 
 pub struct Tab {
     pub id: u64,
+    /// App shown in the tab; `None` = home page of the browser window (`dist/launcher.html`).
+    pub app: Option<Arc<AppWindow>>,
     pub title: String,
     pub url: String,
     pub favicon: String,
@@ -33,13 +37,14 @@ pub struct Tab {
 }
 
 impl Tab {
-    pub fn new(url: &Url, zoom: f64) -> Self {
+    pub fn new(url: &Url, app: Option<Arc<AppWindow>>) -> Self {
         Tab {
             id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
             title: String::new(),
             url: url.to_string(),
             favicon: String::new(),
-            zoom,
+            zoom: app.as_ref().map_or(1.0, |app| app.config.zoom),
+            app,
             failure: None,
             loaded: false,
         }
@@ -142,28 +147,47 @@ impl Tabs {
     }
 }
 
-/// Opens link `url` in a new tab of app window `window` (next to the active tab, made active
-/// unless `background`), from a thread: a webview built inside a webview callback or a sync
-/// command may deadlock or stay blank.
-pub fn open_later(handle: &AppHandle, window: &str, url: Url, background: bool) {
-    spawn(handle, window, Some(url), Place::Opened, !background);
+/// Opens link `url` in a new tab of `app` in window `window` (next to the active tab, made
+/// active unless `background`), from a thread: a webview built inside a webview callback or a
+/// sync command may deadlock or stay blank.
+pub fn open_later(
+    handle: &AppHandle,
+    window: &str,
+    app: Arc<AppWindow>,
+    url: Url,
+    background: bool,
+) {
+    spawn(handle, window, Some((app, url)), Place::Opened, !background);
 }
 
-/// New active tab on the app home page, last.
+/// New active tab, last: the app home page, the home page of the browser window.
 pub fn open_home_later(handle: &AppHandle, window: &str) {
-    spawn(handle, window, None, Place::End, true);
+    let page = header::window_app(handle, window).map(|app| {
+        let url = app.config.url.clone();
+        (app, url)
+    });
+    spawn(handle, window, page, Place::End, true);
 }
 
-fn spawn(handle: &AppHandle, window: &str, url: Option<Url>, place: Place, select: bool) {
+/// `page` = (app, URL), `None` = home page.
+fn spawn(
+    handle: &AppHandle,
+    window: &str,
+    page: Option<(Arc<AppWindow>, Url)>,
+    place: Place,
+    select: bool,
+) {
     let handle = handle.clone();
     let window = window.to_owned();
     std::thread::spawn(move || {
-        let (Some(win), Some(app)) = (handle.get_window(&window), header::app(&handle, &window))
-        else {
+        let Some(win) = handle.get_window(&window) else {
             return;
         };
-        let url = url.unwrap_or_else(|| app.config.url.clone());
-        if let Err(e) = window::open_tab(&win, &app, url, place, select) {
+        let result = match page {
+            Some((app, url)) => window::open_tab(&win, &app, url, place, select).map(drop),
+            None => window::open_home_tab(&win, place, select).map(drop),
+        };
+        if let Err(e) = result {
             eprintln!("weboverlay: cannot open a tab: {e:#}");
         }
     });
@@ -221,8 +245,15 @@ pub fn select(handle: &AppHandle, window: &str, id: u64) {
     }
 }
 
-/// Closes tab `id` of `window` (the last tab stays).
+/// Closes tab `id` of `window`. The last tab stays, except an app tab of the browser window,
+/// replaced by the home page.
 pub fn close(handle: &AppHandle, window: &str, id: u64) {
+    if browser::is_browser(window) && header::tab_ids(handle, window) == [id] {
+        if header::tab_app(handle, &window::content_label(window, id)).is_some() {
+            browser::replace_later(handle, window, id, None);
+        }
+        return;
+    }
     let was_active = header::active_tab(handle, window) == Some(id);
     if !header::remove_tab(handle, window, id) {
         return;
@@ -245,7 +276,7 @@ mod tests {
         let mut tabs = Tabs::default();
         let url = Url::parse("https://a.com").unwrap();
         for _ in 0..n {
-            tabs.insert(Tab::new(&url, 1.0), Place::End, false);
+            tabs.insert(Tab::new(&url, None), Place::End, false);
         }
         let ids = tabs.iter().map(|t| t.id).collect();
         (tabs, ids)
@@ -260,7 +291,7 @@ mod tests {
         let (mut tabs, ids) = make(3);
         assert!(tabs.is_active(ids[0]));
         let url = Url::parse("https://a.com").unwrap();
-        let (a, b) = (Tab::new(&url, 1.0), Tab::new(&url, 1.0));
+        let (a, b) = (Tab::new(&url, None), Tab::new(&url, None));
         let (ia, ib) = (a.id, b.id);
         tabs.insert(a, Place::Opened, false);
         tabs.insert(b, Place::Opened, false);
@@ -268,7 +299,7 @@ mod tests {
         assert!(tabs.is_active(ids[0]));
         // Selecting another tab resets the run.
         tabs.select(ids[2]);
-        let c = Tab::new(&url, 1.0);
+        let c = Tab::new(&url, None);
         let ic = c.id;
         tabs.insert(c, Place::Opened, true);
         assert_eq!(order(&tabs), [ids[0], ia, ib, ids[1], ids[2], ic]);
@@ -289,6 +320,14 @@ mod tests {
         tabs.select(ids[2]);
         tabs.remove(ids[0]).unwrap();
         assert!(tabs.is_active(ids[2]));
+    }
+
+    #[test]
+    fn home_tabs_have_default_zoom() {
+        let url = Url::parse("weboverlay://home").unwrap();
+        let tab = Tab::new(&url, None);
+        assert!(tab.app.is_none());
+        assert_eq!(tab.zoom, 1.0);
     }
 
     #[test]

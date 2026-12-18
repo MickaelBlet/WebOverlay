@@ -30,7 +30,7 @@ missing or invalid config) edits `config.toml` and the script/style files it ref
   or referenced in place when it already is under the config directory.
 - Right click a file (or a tab) to rename it, remove it from the config (the file is kept), delete
   it, reveal it in the file manager or copy its path. The config itself can be renamed too (same
-  directory; the launcher lists follow, a pinned taskbar button still points to the old file).
+  directory; the home page and bookmarks follow, a pinned taskbar button still points to the old file).
 
 ## Window
 

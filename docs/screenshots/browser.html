@@ -1,0 +1,23 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<!-- Browser window scene: the header page (browser layout) above a tab, as `window::open_browser`
+     lays them out. `?content=<page>`: the tab page (default: the home page). -->
+<style>
+html, body { margin: 0; height: 100%; overflow: hidden; }
+body { display: flex; flex-direction: column; }
+iframe { border: 0; display: block; width: 100%; }
+#header { height: 94px; flex: none; }
+#content { flex: 1; }
+</style>
+</head>
+<body>
+<iframe id="header" src="../../dist/header.html"></iframe>
+<iframe id="content"></iframe>
+<script>
+  document.getElementById("content").src =
+    new URLSearchParams(location.search).get("content") || "../../dist/launcher.html";
+</script>
+</body>
+</html>

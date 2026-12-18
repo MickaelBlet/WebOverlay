@@ -16,7 +16,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
@@ -26,7 +26,7 @@ use tauri::{
 
 use crate::header;
 use crate::icon;
-use crate::window::{show_when_loaded, theme_color, PAGE_BG};
+use crate::window::{show_when_loaded, theme_color, AppWindow, PAGE_BG};
 
 /// Contains `:`, so it can't clash with an app window label (`[A-Za-z0-9_-]+`).
 pub const DOWNLOADS_LABEL: &str = "weboverlay:downloads";
@@ -125,7 +125,7 @@ fn window_shown(handle: &AppHandle) -> bool {
 /// Main thread: download of `url` saved at `path` by a webview of `parent` (an app window),
 /// `suggested` to the dialog, or kept there and opened for the app's `open_downloads` types.
 fn start(
-    parent: &Window,
+    parent: &Owner,
     url: String,
     path: PathBuf,
     suggested: PathBuf,
@@ -134,10 +134,9 @@ fn start(
 ) -> u64 {
     let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
     let name = suggested.file_name().unwrap_or_default().to_string_lossy();
-    let open = header::app(parent.app_handle(), parent.label())
-        .is_some_and(|app| app.config.opens_download(&name));
+    let open = parent.app.config.opens_download(&name);
     if !open {
-        ask_target(parent, id, &suggested);
+        ask_target(&parent.window, id, &suggested);
     }
     items().push(Item {
         id,
@@ -154,7 +153,7 @@ fn start(
     });
     CANCEL.with(|c| c.borrow_mut().insert(id, cancel));
     STARTED.store(true, Ordering::Relaxed);
-    header::push_all(parent.app_handle());
+    header::push_all(parent.window.app_handle());
     id
 }
 
@@ -309,9 +308,17 @@ fn move_file(from: &Path, to: &Path) -> std::io::Result<()> {
     })
 }
 
+/// Owner of the downloads of a webview: the app window (owner of the dialogs: a popup may
+/// close before they open) and the app of the webview (`open_downloads`).
+#[derive(Clone)]
+pub struct Owner {
+    pub window: Window,
+    pub app: Arc<AppWindow>,
+}
+
 /// Native download tracking of a content webview or a popup (`popup` = its window); `parent`
 /// = the app window (owner of the dialogs: a popup may close before they open).
-pub fn setup(webview: &Webview, parent: Window, popup: Option<WebviewWindow>) {
+pub fn setup(webview: &Webview, parent: Owner, popup: Option<WebviewWindow>) {
     let _ = HANDLE.set(webview.app_handle().clone());
     #[cfg(target_os = "linux")]
     let _ = webview.with_webview(move |webview| linux::setup(webview.inner(), parent, popup));
@@ -331,8 +338,9 @@ mod linux {
     use std::path::PathBuf;
     use std::rc::Rc;
 
+    use super::Owner;
     use gtk::prelude::WidgetExt;
-    use tauri::{WebviewWindow, Window};
+    use tauri::WebviewWindow;
     use webkit2gtk::glib::{self, Cast};
     use webkit2gtk::{
         Download, DownloadExt, PolicyDecisionExt, PolicyDecisionType, ResponsePolicyDecision,
@@ -344,7 +352,7 @@ mod linux {
     /// other types it cannot show (a link to a `.zip`, a `.exe`...): download them like browsers
     /// do (WebView2 already does). A popup opened only for a download (`target="_blank"` link)
     /// stays empty: close it like browsers do.
-    pub fn setup(view: WebView, parent: Window, popup: Option<WebviewWindow>) {
+    pub fn setup(view: WebView, parent: Owner, popup: Option<WebviewWindow>) {
         // Connected after wry's navigation handler, which leaves response decisions alone.
         view.connect_decide_policy(|_, decision, decision_type| {
             let unsupported = decision_type == PolicyDecisionType::Response
@@ -393,7 +401,7 @@ mod linux {
             .unwrap_or_else(|_| PathBuf::from(destination))
     }
 
-    fn track(parent: &Window, download: &Download) {
+    fn track(parent: &Owner, download: &Download) {
         let id = Rc::new(Cell::new(None));
         let total = |download: &Download| {
             download
@@ -457,7 +465,7 @@ mod linux {
 mod webview2 {
     use std::path::PathBuf;
 
-    use tauri::Window;
+    use super::Owner;
     use webview2_com::Microsoft::Web::WebView2::Win32::{
         ICoreWebView2Controller, ICoreWebView2DownloadStartingEventArgs, ICoreWebView2_4,
         COREWEBVIEW2_DOWNLOAD_STATE, COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED,
@@ -469,7 +477,7 @@ mod webview2 {
     };
     use windows::core::{Interface, Result, HSTRING, PWSTR};
 
-    pub fn setup(controller: ICoreWebView2Controller, parent: Window) {
+    pub fn setup(controller: ICoreWebView2Controller, parent: Owner) {
         let result = unsafe {
             controller
                 .CoreWebView2()
@@ -492,7 +500,7 @@ mod webview2 {
         u64::try_from(bytes).ok().filter(|&n| n > 0)
     }
 
-    fn track(parent: &Window, args: &ICoreWebView2DownloadStartingEventArgs) -> Result<()> {
+    fn track(parent: &Owner, args: &ICoreWebView2DownloadStartingEventArgs) -> Result<()> {
         unsafe {
             let op = args.DownloadOperation()?;
             let mut uri = PWSTR::null();

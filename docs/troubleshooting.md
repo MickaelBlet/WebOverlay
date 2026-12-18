@@ -47,7 +47,7 @@ The AppImage ignores the host's `GTK_MODULES` (its bundled GTK cannot load them)
 ## Windows: nothing printed
 
 Release Windows builds have no console: `--list`, `--help` and errors print nothing. Use the
-[launcher](launcher.md), which checks configs before starting them and shows their errors, or the
+[browser window](browser.md), which checks configs before opening them and shows their errors, or the
 [editor](editor.md), which validates the config while typing.
 
 ## Vault: no keyring on Linux

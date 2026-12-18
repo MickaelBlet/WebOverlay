@@ -1,5 +1,6 @@
 <!doctype html>
-<!-- Header webview: navigation and window controls. State comes from Rust via window.weboverlay.update(). -->
+<!-- Header webview: navigation and window controls. State comes from Rust via window.weboverlay.update().
+     Browser window (`weboverlaySetup.browser`): tab strip + window controls, toolbar, bookmarks bar. -->
 <html>
 <head>
 <meta charset="utf-8">
@@ -131,7 +132,7 @@
   .tab.active { background: var(--active); }
   .tab img, .tab .tab-globe { width: 14px; height: 14px; flex: none; object-fit: contain; }
   .tab .tab-globe { color: var(--muted); }
-  .tab-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  .tab-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .tab.active .tab-title { font-weight: 600; }
   .tab.failed .tab-title { color: var(--close); }
   .tab button { width: 18px; height: 18px; flex: none; border-radius: 4px; }
@@ -168,6 +169,51 @@
   #restore-icon { display: none; }
   body.maximized #maximize-icon { display: none; }
   body.maximized #restore-icon { display: block; }
+
+  /* Browser window: three rows (heights sum to `BROWSER_HEADER_HEIGHT` of src/window.rs). */
+  body.browser { flex-direction: column; align-items: stretch; gap: 0; padding: 0; }
+  #tabrow, #toolbar, #bookmarks { display: flex; align-items: center; gap: 2px; flex: none; min-width: 0; }
+  #tabrow { height: 34px; padding-left: 4px; }
+  #tabrow #tabs { height: 100%; }
+  #tabrow .tab { flex-basis: 220px; height: 28px; }
+  body.maximized #tabrow .tab, body.maximized #tabrow #tab-new { height: 100%; border-top-width: 3px; border-bottom-width: 3px; }
+  body.browser .win button { height: 34px; }
+  #toolbar { height: 32px; padding: 0 4px; }
+  #bookmarks { flex: 1; padding: 0 6px; gap: 2px; overflow: hidden; }
+  body.browser #page {
+    height: 26px;
+    margin: 0 6px;
+    justify-content: flex-start;
+    line-height: 24px;
+    border: 1px solid var(--border);
+    border-radius: 13px;
+    background: var(--hover);
+    cursor: text;
+  }
+  body.browser #page.editing, body.browser #page.finding { border-color: transparent; background: transparent; }
+  body.browser #page > #title { display: none; }
+  body.browser #url { flex: 1; color: inherit; }
+  body.browser #page.home { cursor: text; }
+  body.browser #page.home #url { color: var(--muted); }
+  body.browser #url-input { height: 24px; border-radius: 12px; }
+  .tab .tab-home { width: 14px; height: 14px; flex: none; color: var(--muted); }
+  .bm {
+    width: auto;
+    max-width: 180px;
+    height: 22px;
+    flex: none;
+    display: flex;
+    gap: 6px;
+    padding: 0 8px;
+    border-radius: 11px;
+  }
+  .bm img, .bm .tab-globe { width: 14px; height: 14px; flex: none; object-fit: contain; }
+  .bm .tab-globe { color: var(--muted); }
+  .bm span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .bm.overflow { visibility: hidden; }
+  #bm-more { flex: none; margin-left: auto; }
+  #bm-empty { color: var(--muted); padding: 0 4px; }
+  #bm-message { color: var(--close); font-weight: 600; padding: 0 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: none; max-width: 60%; }
 </style>
 </head>
 <body>
@@ -234,6 +280,9 @@
     <button data-item="downloads" data-action="downloads" title="Downloads" hidden>
       <svg viewBox="0 0 24 24"><path d="M12 4v11"/><path d="M7 10l5 5 5-5"/><path d="M5 20h14"/></svg>
     </button>
+    <button id="create-app" data-action="create_app" title="Create an app from this page (config file, opened in the editor)" hidden>
+      <svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="4"/><path d="M12 8v8M8 12h8"/></svg>
+    </button>
     <button data-item="vault" data-action="vault" title="Fill the saved login / open the vault">
       <svg viewBox="0 0 24 24"><circle cx="7.5" cy="15.5" r="4.5"/><path d="M10.7 12.3L20 3"/><path d="M16 7l3 3"/><path d="M14 9l2 2"/></svg>
     </button>
@@ -262,21 +311,60 @@
   </div>
 
 <script>
-  const invoke = (action, args = {}) =>
-    window.__TAURI_INTERNALS__.invoke("header_action", { action, ...args }).catch((e) => console.error(action, e));
-
   const $ = (id) => document.getElementById(id);
 
   // Header settings of the app (`[app.header]`), set by Rust as an initialization script.
-  const setup = window.weboverlaySetup || { vars: [], color_scheme: null, hide: [] };
-  for (const [name, value] of setup.vars) document.documentElement.style.setProperty(name, value);
-  if (setup.color_scheme) document.documentElement.style.colorScheme = setup.color_scheme;
-  const hidden = new Set(setup.hide);
-  for (const el of document.querySelectorAll("[data-item]")) {
-    if (hidden.has(el.dataset.item)) el.setAttribute("hidden", "");
+  const setup = window.weboverlaySetup || { vars: [], color_scheme: null, hide: [], browser: false };
+  const browser = !!setup.browser;
+
+  const invoke = (action, args = {}) =>
+    window.__TAURI_INTERNALS__.invoke("header_action", { action, ...args }).catch((e) => {
+      console.error(action, e);
+      if (browser && action === "bookmark") notify(String(e));
+    });
+
+  // Browser window: tab strip (+ window controls), toolbar, bookmarks bar.
+  if (browser) {
+    document.body.classList.add("browser");
+    const [nav, page, tools, win] = document.body.querySelectorAll(":scope > .group, :scope > #page");
+    const row = (id, ...children) => {
+      const el = document.createElement("div");
+      el.id = id;
+      el.append(...children);
+      return el;
+    };
+    document.body.prepend(
+      row("tabrow", $("tabs"), win),
+      row("toolbar", nav, page, tools),
+      row("bookmarks"),
+    );
   }
-  $("zoom-sep").hidden = hidden.has("zoom") || ["downloads", "vault", "edit", "devtools", "external"].every((item) => hidden.has(item));
-  const hideFavicon = hidden.has("favicon");
+
+  // `[app.header]` theme: once here, per active tab in the browser window (`update`).
+  let hidden = new Set();
+  let hideFavicon = false;
+  // Favicon element of each tab kept across updates (no reload / flicker).
+  const tabIcons = new Map();
+  let appliedVars = [];
+  let appliedTheme = null;
+  const applyTheme = (theme) => {
+    const key = JSON.stringify(theme);
+    if (key === appliedTheme) return;
+    appliedTheme = key;
+    const root = document.documentElement.style;
+    for (const name of appliedVars) root.removeProperty(name);
+    appliedVars = theme.vars.map(([name]) => name);
+    for (const [name, value] of theme.vars) root.setProperty(name, value);
+    root.colorScheme = theme.color_scheme || "";
+    hidden = new Set(theme.hide);
+    for (const el of document.querySelectorAll("[data-item]")) {
+      if (el.dataset.item !== "downloads") el.toggleAttribute("hidden", hidden.has(el.dataset.item));
+    }
+    $("zoom-sep").hidden = hidden.has("zoom") || ["downloads", "vault", "edit", "devtools", "external"].every((item) => hidden.has(item));
+    hideFavicon = hidden.has("favicon");
+    tabIcons.clear();
+  };
+  applyTheme(setup);
 
   const showFavicon = (ok) => {
     // `hidden` is not an SVGElement property: toggle the attribute.
@@ -284,7 +372,7 @@
     $("favicon-default").toggleAttribute("hidden", hideFavicon || ok);
   };
   if (hideFavicon) showFavicon(false);
-  $("favicon").addEventListener("load", () => showFavicon(true));
+  $("favicon").addEventListener("load", () => showFavicon(!!faviconUrl));
   $("favicon").addEventListener("error", () => showFavicon(false));
 
   let faviconUrl = null;
@@ -309,7 +397,7 @@
       e.preventDefault();
       const url = input.value.trim();
       stopEditing();
-      if (url && url !== pageUrl) invoke("navigate", { url });
+      if (url && (home || url !== pageUrl)) invoke("navigate", { url });
     } else if (e.key === "Escape") {
       e.preventDefault();
       stopEditing();
@@ -385,9 +473,19 @@
     });
   }
 
+  // Browser: the toolbar address field edits the URL.
+  let home = false;
+  if (browser) {
+    $("page").addEventListener("click", (e) => {
+      if (e.target.closest("#url-input, #find, #failure")) return;
+      window.weboverlay.editUrl();
+    });
+  }
+
   // Right click on the page title: native menu (copy / edit the URL).
   $("page").addEventListener("contextmenu", (e) => {
     if (e.target === input) return;
+    if (home) return e.preventDefault();
     e.preventDefault();
     const tab = e.target.closest(".tab");
     if (tab && Number(tab.dataset.id) !== activeTab) invoke("tab_select", { tab: Number(tab.dataset.id) });
@@ -399,15 +497,21 @@
   const tabsBox = $("tabs");
   let activeTab = null;
   const GLOBE = '<svg class="tab-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>';
+  const HOME = '<svg class="tab-home" viewBox="0 0 24 24"><path d="M3 11l9-8 9 8"/><path d="M5 10v10h14V10"/></svg>';
   const CLOSE = '<svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>';
   // `{ favicon, el }`: the image, replaced by the globe when it fails to load.
-  const globe = () => {
+  const svgEl = (html) => {
     const tpl = document.createElement("template");
-    tpl.innerHTML = GLOBE;
+    tpl.innerHTML = html;
     return tpl.content.firstChild;
   };
-  const tabIcon = (url) => {
-    const icon = { favicon: url, el: null };
+  const globe = () => svgEl(GLOBE);
+  const tabIcon = (url, isHome) => {
+    const icon = { favicon: isHome ? "home:" : url, el: null };
+    if (isHome) {
+      icon.el = svgEl(HOME);
+      return icon;
+    }
     if (!url || hideFavicon) {
       icon.el = globe();
       return icon;
@@ -422,12 +526,10 @@
     icon.el = img;
     return icon;
   };
-  // Favicon element of each tab kept across updates (no reload / flicker).
-  const tabIcons = new Map();
   const renderTabs = (tabs, active) => {
-    const tabbed = tabs.length > 1;
+    const tabbed = browser || tabs.length > 1;
     tabsBox.hidden = !tabbed;
-    $("page").classList.toggle("tabbed", tabbed);
+    $("page").classList.toggle("tabbed", tabbed && !browser);
     if (!tabbed) {
       tabsBox.replaceChildren();
       tabIcons.clear();
@@ -439,15 +541,16 @@
       el.classList.toggle("active", t.id === active);
       el.classList.toggle("failed", t.failed);
       el.dataset.id = t.id;
-      el.title = t.title ? `${t.title}\n${t.url}` : t.url;
+      const tabTitle = t.home ? "Home" : t.title || t.url;
+      el.title = t.home || !t.title ? tabTitle : `${t.title}\n${t.url}`;
       let icon = tabIcons.get(t.id);
-      if (!icon || icon.favicon !== t.favicon) {
-        icon = tabIcon(t.favicon);
+      if (!icon || icon.favicon !== (t.home ? "home:" : t.favicon)) {
+        icon = tabIcon(t.favicon, t.home);
         tabIcons.set(t.id, icon);
       }
       const title = document.createElement("span");
       title.className = "tab-title";
-      title.textContent = t.title || t.url;
+      title.textContent = tabTitle;
       const close = document.createElement("button");
       close.title = "Close tab (Ctrl+W)";
       close.innerHTML = CLOSE;
@@ -479,7 +582,91 @@
     if (tab) invoke("tab_close", { tab: Number(tab.dataset.id) });
   });
 
+  // Bookmarks bar (browser window): the launcher apps, the ones without room in a native menu.
+  const bookmarksBar = $("bookmarks");
+  let bookmarkList = [];
+  let overflowStart = null;
+  const layoutBookmarks = () => {
+    if (!bookmarksBar) return;
+    const items = [...bookmarksBar.querySelectorAll(".bm")];
+    const more = $("bm-more");
+    if (!more) return;
+    for (const el of items) el.classList.remove("overflow");
+    more.hidden = true;
+    overflowStart = null;
+    const limit = bookmarksBar.clientWidth;
+    if (!items.length || items.at(-1).offsetLeft + items.at(-1).offsetWidth <= limit - 6) return;
+    more.hidden = false;
+    const room = more.offsetLeft - 4;
+    for (const [i, el] of items.entries()) {
+      if (overflowStart === null && el.offsetLeft + el.offsetWidth > room) overflowStart = i;
+      if (overflowStart !== null) el.classList.add("overflow");
+    }
+  };
+  const renderBookmarks = () => {
+    if (!bookmarksBar) return;
+    const children = bookmarkList.map((b, index) => {
+      const el = document.createElement("button");
+      el.className = "bm";
+      el.dataset.index = index;
+      el.title = `${b.title}\n${b.config}`;
+      const label = document.createElement("span");
+      label.textContent = b.title;
+      el.append(tabIcon(b.icon || "").el, label);
+      return el;
+    });
+    if (!bookmarkList.length) {
+      const empty = document.createElement("span");
+      empty.id = "bm-empty";
+      empty.textContent = "No apps yet: create or import a config from the home page";
+      children.push(empty);
+    }
+    const more = document.createElement("button");
+    more.id = "bm-more";
+    more.title = "More apps";
+    more.innerHTML = '<svg viewBox="0 0 24 24"><path d="M6 7l5 5-5 5M13 7l5 5-5 5"/></svg>';
+    const message = document.createElement("span");
+    message.id = "bm-message";
+    message.hidden = true;
+    bookmarksBar.replaceChildren(...children, message, more);
+    layoutBookmarks();
+  };
+  let messageTimer = 0;
+  const notify = (text) => {
+    const message = $("bm-message");
+    if (!message) return;
+    message.textContent = text;
+    message.title = text;
+    message.hidden = false;
+    clearTimeout(messageTimer);
+    messageTimer = setTimeout(() => (message.hidden = true), 6000);
+  };
+  if (bookmarksBar) {
+    renderBookmarks();
+    bookmarksBar.addEventListener("click", (e) => {
+      if (e.target.closest("#bm-more")) {
+        if (overflowStart !== null) invoke("bookmarks_menu", { index: overflowStart, at: [e.clientX, e.clientY] });
+        return;
+      }
+      const bm = e.target.closest(".bm");
+      if (bm) invoke("bookmark", { index: Number(bm.dataset.index), background: e.ctrlKey || e.shiftKey });
+    });
+    bookmarksBar.addEventListener("mousedown", (e) => {
+      if (e.button === 1) e.preventDefault();
+    });
+    bookmarksBar.addEventListener("auxclick", (e) => {
+      const bm = e.button === 1 && e.target.closest(".bm");
+      if (bm) invoke("bookmark", { index: Number(bm.dataset.index), background: true });
+    });
+    window.addEventListener("resize", layoutBookmarks);
+  }
+
   window.weboverlay = {
+    bookmarks(list) {
+      bookmarkList = list;
+      renderBookmarks();
+    },
+    notify,
     find() {
       stopEditing();
       const opening = findBar.hidden;
@@ -505,13 +692,23 @@
     },
     editUrl() {
       closeFind();
-      input.value = pageUrl;
+      // Browser home tab: an address or a search, opened in a web tab.
+      input.value = home ? "" : pageUrl;
+      input.placeholder = browser ? "Search or type an address" : "";
       input.hidden = false;
       $("page").classList.add("editing");
       input.focus();
       input.select();
     },
-    update({ tabs, active, title, url, favicon, zoom, maximized, downloads, downloads_badge, failure }) {
+    update({ tabs, active, title, url, favicon, zoom, maximized, downloads, downloads_badge, failure, home: isHome, web, theme }) {
+      if (theme) applyTheme(theme);
+      home = !!isHome;
+      $("page").classList.toggle("home", home);
+      // App-only actions: nothing to act on in a home tab, no config nor vault in a web tab.
+      for (const item of ["vault", "edit", "external"]) {
+        document.querySelector(`[data-item="${item}"]`).hidden = hidden.has(item) || home || (web && item !== "external");
+      }
+      $("create-app").hidden = !web;
       if (activeTab !== null && active !== activeTab) {
         // Another tab: its page has no find highlights, the URL field is for the old one.
         if (!findBar.hidden) {
@@ -535,12 +732,13 @@
         const u = new URL(url);
         shown = u.host + (u.pathname === "/" ? "" : u.pathname) + u.search;
       } catch (_) {}
+      if (home) shown = "Search or type an address";
       $("title").textContent = title;
       $("failure").hidden = !failure;
       $("failure-text").textContent = failure || "";
       $("page").classList.toggle("failed", !!failure);
       $("url").textContent = shown;
-      $("page").title = title ? `${title}\n${url}` : url;
+      $("page").title = home ? "" : title ? `${title}\n${url}` : url;
       $("zoom").textContent = Math.round(zoom * 100) + "%";
       document.body.classList.toggle("maximized", maximized);
       document.querySelector('[data-action="toggle_maximize"]').title = maximized ? "Restore" : "Maximize";
@@ -553,7 +751,7 @@
 
   // Empty header area moves the window; double click toggles maximize.
   document.body.addEventListener("mousedown", (e) => {
-    if (e.button !== 0 || e.target.closest("button, input, #find, .tab")) return;
+    if (e.button !== 0 || e.target.closest("button, input, #find, .tab") || (browser && e.target.closest("#page"))) return;
     if (e.detail === 2) invoke("toggle_maximize");
     else invoke("start_dragging");
   });

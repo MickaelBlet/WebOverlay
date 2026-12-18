@@ -33,8 +33,17 @@ const LAUNCHER_ID: &str = "dev.blet.weboverlay.launcher";
 /// Downloads `favicon` in the background and sets it as the icon of window `label`.
 /// Falls back to `/favicon.ico` for undecodable icons, then to the app icon.
 pub fn update(handle: &AppHandle, label: &str, favicon: String, user_agent: Option<String>) {
-    if header::app(handle, label).is_some_and(|app| app.icon.is_some()) {
+    let window_app = header::window_app(handle, label);
+    if window_app.as_ref().is_some_and(|app| app.icon.is_some()) {
         return; // the configured icon stays
+    }
+    // Browser window: the icon follows the app of the active tab.
+    let app = header::active_app(handle, label);
+    if let Some(image) = app.as_ref().and_then(|app| app.icon.clone()) {
+        if let Some(window) = handle.get_window(label) {
+            set_window_icon(&window, image);
+        }
+        return;
     }
     let handle = handle.clone();
     let label = label.to_owned();
@@ -50,14 +59,13 @@ pub fn update(handle: &AppHandle, label: &str, favicon: String, user_agent: Opti
         let Some(window) = handle.get_window(&label) else {
             return;
         };
-        let app = header::app(&handle, &label);
-        if let (Some(image), Some(app)) = (&image, &app) {
+        if let (Some(image), Some(app)) = (&image, app.as_ref().filter(|app| !app.web)) {
             save_cached(&app_id(&app.config_path, &app.config.name), image);
         }
         let icon = image.or_else(|| handle.default_window_icon().cloned());
         if let Some(icon) = icon {
             #[cfg(windows)]
-            if let Some(app) = &app {
+            if let Some(app) = &window_app {
                 save_pin_icon(&window, app, &icon);
             }
             set_window_icon(&window, icon);
@@ -773,8 +781,10 @@ mod tests {
             config: crate::config::Config::parse(&toml).unwrap().app.unwrap(),
             scripts: Vec::new(),
             icon: None,
+            icon_url: None,
             profile_dir: PathBuf::new(),
             config_path: PathBuf::from(config),
+            web: false,
         }
     }
 

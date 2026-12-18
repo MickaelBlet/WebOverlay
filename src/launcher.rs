@@ -1,7 +1,8 @@
-//! Launcher window (`dist/launcher.html`), shown when started without `--config`: recent
-//! apps plus the apps of the user and portable configs (every `*.toml` of the user config dir
-//! and next to the executable) and added configs, each started in a new process. Only the
-//! launcher webview may call its commands, and only on the listed configs/apps.
+//! Home page of the browser window (`dist/launcher.html`, `browser`), shown when started without
+//! `--config`: recent apps plus the apps of the user and portable configs (every `*.toml` of the
+//! user config dir and next to the executable) and added configs, each opened in a tab of the
+//! browser window; they are its bookmarks too (`bookmarks`). Only a home tab may call its
+//! commands, and only on the listed configs/apps.
 
 use std::collections::HashMap;
 use std::ffi::OsString;
@@ -11,15 +12,14 @@ use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Webview, WebviewUrl, WebviewWindowBuilder};
+use tauri::{Manager, Webview};
 
+use crate::browser::{self, Bookmark};
 use crate::config::{self, AppConfig, Config};
+use crate::header;
 use crate::icon;
-use crate::inject;
-use crate::window::{self, show_when_loaded, theme_color, PAGE_BG};
-
-/// Contains `:`, so it can't clash with an app window label (`[A-Za-z0-9_-]+`).
-pub const LAUNCHER_LABEL: &str = "weboverlay:launcher";
+use crate::settings;
+use crate::window;
 
 const RECENT_MAX: usize = 10;
 
@@ -37,7 +37,7 @@ const NEW_CONFIG: &str = r##"# WebOverlay config: one [app] window per file. Scr
 # center = false                      # open the window centered on the screen
 # zoom = 1.0                          # initial page zoom (0.3 to 3.0), also the header's zoom reset
 # user_agent = "Mozilla/5.0 ..."      # default: WebView user agent
-# icon = "example/icon.png"           # header/window/taskbar/launcher icon (PNG, ICO, SVG...), default: site favicon
+# icon = "example/icon.png"           # header/window/taskbar/bookmark icon (PNG, ICO, SVG...), default: site favicon
 # allowed_hosts = ["example.com", "*.example.com"]   # default: host of `url`; others open in the system browser
 # open_downloads = ["ica"]            # downloads opened with their default app, no save dialog (e.g. Citrix)
 # styles = [
@@ -106,27 +106,6 @@ pub struct Sources {
     configs: Vec<ConfigEntry>,
     /// Linux: apps can get a `.desktop` shortcut (`launcher_desktop`).
     desktop: bool,
-}
-
-pub fn open(handle: &AppHandle) -> tauri::Result<()> {
-    let window = WebviewWindowBuilder::new(
-        handle,
-        LAUNCHER_LABEL,
-        WebviewUrl::App("launcher.html".into()),
-    )
-    .title("WebOverlay")
-    .inner_size(570.0, 400.0)
-    .min_inner_size(420.0, 240.0)
-    .center()
-    .decorations(false)
-    .visible(false)
-    .on_page_load(show_when_loaded)
-    .build()?;
-    let _ = window.set_background_color(Some(theme_color(&window.as_ref().window(), PAGE_BG)));
-    #[cfg(target_os = "linux")]
-    window::attach_resize_handler(window.as_ref());
-    icon::set_launcher_id(&window.as_ref().window());
-    Ok(())
 }
 
 fn recent_path() -> Option<PathBuf> {
@@ -364,12 +343,51 @@ impl Sources {
     }
 }
 
+/// Only a home tab of the browser window may call the launcher commands.
 fn check_caller(webview: &Webview) -> Result<(), String> {
-    if webview.label() == LAUNCHER_LABEL {
+    let home = window::parse_content_label(webview.label())
+        .is_some_and(|(window, _)| browser::is_browser(window))
+        && header::is_home_tab(webview.app_handle(), webview.label());
+    if home {
         Ok(())
     } else {
         Err("not allowed".into())
     }
+}
+
+/// Listed apps (recent and local configs, one per config + app), sorted by title.
+pub fn bookmarks() -> Vec<Bookmark> {
+    bookmarks_from(sources().with_icons())
+}
+
+fn bookmarks_from(sources: Sources) -> Vec<Bookmark> {
+    let mut list: Vec<Bookmark> = Vec::new();
+    let mut add = |config: &Path, app: &str, title: &str, icon: &Option<String>| {
+        if !list.iter().any(|b| b.config == config && b.app == app) {
+            list.push(Bookmark {
+                config: config.to_owned(),
+                app: app.to_owned(),
+                title: title.to_owned(),
+                icon: icon.clone(),
+            });
+        }
+    };
+    for item in sources.recent.iter().filter(|item| item.available) {
+        let e = &item.entry;
+        add(&e.config, &e.app, &e.title, &item.icon);
+    }
+    for entry in &sources.configs {
+        if let Some(app) = &entry.app {
+            add(&entry.path, &app.name, &app.title, &app.icon);
+        }
+    }
+    list.sort_by_cached_key(|b| (b.title.to_lowercase(), b.config.clone()));
+    list
+}
+
+/// `config` is listed with an app (bookmark or launcher tile).
+pub fn is_listed(config: &Path) -> bool {
+    sources().lists(config, None)
 }
 
 /// `path` first, then the other `list` entries.
@@ -425,24 +443,24 @@ pub async fn launcher_icon(
     .map_err(|e| e.to_string())?
 }
 
-/// Opens the app of `config` in a new process.
+/// Opens the app of `config` in a tab of the browser window, in place of the calling home tab.
 #[tauri::command]
-pub fn launcher_open(webview: Webview, config: PathBuf) -> Result<(), String> {
+pub fn launcher_open(
+    webview: Webview,
+    config: PathBuf,
+    background: Option<bool>,
+) -> Result<(), String> {
     check_caller(&webview)?;
-    if !sources().lists(&config, None) {
-        return Err(format!("{} has no listed app", config.display()));
-    }
-    // The new instance would exit silently on these errors: report them here instead.
-    let loaded = Config::load(&config).map_err(|e| format!("{e:#}"))?;
-    let app = loaded.app.as_ref().ok_or("no [app] in this config")?;
-    inject::build_scripts(app).map_err(|e| format!("{e:#}"))?;
-    icon::load_configured(app).map_err(|e| format!("{e:#}"))?;
-    // Recorded here too (not only by the new instance) so the launcher can refresh right away.
-    record(&config, app);
-    spawn(vec![OsString::from("--config"), config.into_os_string()])
+    let window = webview.window();
+    browser::open_app(
+        webview.app_handle(),
+        window.label(),
+        &config,
+        background.unwrap_or(false),
+    )
 }
 
-fn spawn_editor(config: PathBuf) -> Result<(), String> {
+pub fn spawn_editor(config: PathBuf) -> Result<(), String> {
     spawn(vec![
         "--edit".into(),
         "--config".into(),
@@ -455,11 +473,105 @@ fn create_config(path: &Path) -> Result<(), String> {
     if path.exists() {
         return Ok(());
     }
+    write_config(path, NEW_CONFIG)
+}
+
+/// Writes `text` to `path`, creating its missing parent directories.
+pub fn write_config(path: &Path, text: &str) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)
             .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
     }
-    fs::write(path, NEW_CONFIG).map_err(|e| format!("cannot write {}: {e}", path.display()))
+    fs::write(path, text).map_err(|e| format!("cannot write {}: {e}", path.display()))
+}
+
+/// App name for a site (`[A-Za-z0-9_-]+`): its host without `www.` nor the top-level domain,
+/// dots turned into dashes (`mail.google.com` -> `mail-google`).
+pub fn app_name(url: &tauri::Url) -> String {
+    let host = url.host_str().unwrap_or_default();
+    let host = host.strip_prefix("www.").unwrap_or(host);
+    let mut labels: Vec<&str> = host.split('.').filter(|l| !l.is_empty()).collect();
+    if url.domain().is_some() && labels.len() > 1 {
+        labels.pop();
+    }
+    let name: String = labels
+        .join("-")
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let name = name.trim_matches('-');
+    if name.is_empty() {
+        "app".to_owned()
+    } else {
+        name.to_owned()
+    }
+}
+
+/// Config of app `name` for page `url` (`title`: page title, the name when empty), followed by
+/// the commented optional keys of `NEW_CONFIG`.
+pub fn app_config(name: &str, title: &str, url: &tauri::Url) -> String {
+    let quote = |s: &str| toml_edit::Value::from(s).to_string();
+    let title = title.trim();
+    let title = if title.is_empty() { name } else { title };
+    let mut text = format!(
+        "# WebOverlay config created from {url}\n\
+         # Script/style paths are relative to this file; uncomment and adapt the keys below.\n\n\
+         [app]\nname = {}\ntitle = {}\nurl = {}\n",
+        quote(name),
+        quote(title),
+        quote(url.as_str()),
+    );
+    let skip = ["# [app]", "# name ", "# url ", "# title "];
+    for line in NEW_CONFIG.lines().skip(2) {
+        if !line.is_empty() && !skip.iter().any(|p| line.starts_with(p)) {
+            text.push_str(line);
+            text.push('\n');
+        }
+    }
+    text
+}
+
+/// Opens `text` (address or search) in a web tab, in place of the calling home tab.
+#[tauri::command]
+pub fn launcher_browse(
+    webview: Webview,
+    text: String,
+    background: Option<bool>,
+) -> Result<(), String> {
+    check_caller(&webview)?;
+    browser::open_web(
+        webview.app_handle(),
+        webview.window().label(),
+        &text,
+        background.unwrap_or(false),
+    )
+}
+
+#[tauri::command]
+pub fn launcher_settings(webview: Webview) -> Result<settings::Settings, String> {
+    check_caller(&webview)?;
+    Ok(settings::load())
+}
+
+/// Sets the search engine (`%s` = searched text; empty = the default one).
+#[tauri::command]
+pub fn launcher_set_search(webview: Webview, url: String) -> Result<String, String> {
+    check_caller(&webview)?;
+    let url = match url.trim() {
+        "" => settings::DEFAULT_SEARCH_URL.to_owned(),
+        url => url.to_owned(),
+    };
+    settings::check_search_url(&url)?;
+    let mut current = settings::load();
+    current.search_url = url.clone();
+    settings::save(&current)?;
+    Ok(url)
 }
 
 /// Opens the editor on a listed local config in a new process; a missing config is created
@@ -474,10 +586,11 @@ pub fn launcher_edit(webview: Webview, config: PathBuf) -> Result<(), String> {
     spawn_editor(config)
 }
 
-/// Asks for a config path with a native dialog ("save as" when `save`, else "open").
-/// Returns the absolute path, `None` when the dialog is cancelled.
-async fn pick_config(webview: &Webview, save: bool) -> Result<Option<PathBuf>, String> {
+/// Asks for a config path with a native dialog ("save as" of suggested file name `save`, else
+/// "open"). Returns the absolute path, `None` when the dialog is cancelled.
+pub async fn pick_config(webview: &Webview, save: Option<&str>) -> Result<Option<PathBuf>, String> {
     let window = webview.window();
+    let save = save.map(str::to_owned);
     let start = config::user_path()
         .ok()
         .and_then(|p| p.parent().map(Path::to_path_buf));
@@ -491,11 +604,11 @@ async fn pick_config(webview: &Webview, save: bool) -> Result<Option<PathBuf>, S
             if let Some(dir) = start {
                 dialog = dialog.set_directory(dir);
             }
-            let picked = if save {
+            let picked = if let Some(name) = save {
                 Box::pin(
                     dialog
                         .set_title("New config")
-                        .set_file_name("config.toml")
+                        .set_file_name(name)
                         .save_file(),
                 ) as std::pin::Pin<Box<dyn std::future::Future<Output = _> + Send>>
             } else {
@@ -515,7 +628,7 @@ async fn pick_config(webview: &Webview, save: bool) -> Result<Option<PathBuf>, S
 }
 
 /// Puts `path` first in the added configs (`configs.json`).
-fn add_to_list(path: &Path) -> Result<(), String> {
+pub fn add_to_list(path: &Path) -> Result<(), String> {
     let list_path = added_path().ok_or("cannot determine the local data directory")?;
     save_list(
         &list_path,
@@ -529,11 +642,12 @@ fn add_to_list(path: &Path) -> Result<(), String> {
 #[tauri::command]
 pub async fn launcher_create(webview: Webview) -> Result<Option<PathBuf>, String> {
     check_caller(&webview)?;
-    let Some(path) = pick_config(&webview, true).await? else {
+    let Some(path) = pick_config(&webview, Some("config.toml")).await? else {
         return Ok(None);
     };
     create_config(&path)?;
     add_to_list(&path)?;
+    browser::refresh_bookmarks_later(webview.app_handle());
     spawn_editor(path.clone())?;
     Ok(Some(path))
 }
@@ -544,13 +658,14 @@ pub async fn launcher_create(webview: Webview) -> Result<Option<PathBuf>, String
 #[tauri::command]
 pub async fn launcher_import(webview: Webview) -> Result<Option<PathBuf>, String> {
     check_caller(&webview)?;
-    let Some(path) = pick_config(&webview, false).await? else {
+    let Some(path) = pick_config(&webview, None).await? else {
         return Ok(None);
     };
     if !path.is_file() {
         return Err(format!("{} is not a file", path.display()));
     }
     add_to_list(&path)?;
+    browser::refresh_bookmarks_later(webview.app_handle());
     Ok(Some(path))
 }
 
@@ -565,7 +680,9 @@ pub fn launcher_forget(webview: Webview, config: PathBuf) -> Result<(), String> 
     if list.len() == len {
         return Err(format!("{} is not an added config", config.display()));
     }
-    save_list(&list_path, &list)
+    save_list(&list_path, &list)?;
+    browser::refresh_bookmarks_later(webview.app_handle());
+    Ok(())
 }
 
 /// Linux: creates (or replaces) the `.desktop` shortcut of a listed app (applications menu, dock
@@ -597,14 +714,6 @@ pub async fn launcher_desktop(
     }
 }
 
-/// Window controls of the undecorated launcher (its page draws the title bar).
-/// Returns whether the window is maximized.
-#[tauri::command]
-pub fn launcher_window(webview: Webview, action: String) -> Result<bool, String> {
-    check_caller(&webview)?;
-    window::window_action(&webview.window(), &action)
-}
-
 /// Removes an app from the recent list.
 #[tauri::command]
 pub fn launcher_forget_recent(
@@ -620,7 +729,9 @@ pub fn launcher_forget_recent(
     if list.len() == len {
         return Err(format!("{app} is not a recent app"));
     }
-    save_list(&path, &list)
+    save_list(&path, &list)?;
+    browser::refresh_bookmarks_later(webview.app_handle());
+    Ok(())
 }
 
 #[cfg(test)]
@@ -705,6 +816,41 @@ mod tests {
     }
 
     #[test]
+    fn app_names() {
+        let name = |s: &str| app_name(&s.parse().unwrap());
+        assert_eq!(name("https://www.github.com/x"), "github");
+        assert_eq!(name("https://mail.google.com/"), "mail-google");
+        assert_eq!(name("http://localhost:8000/"), "localhost");
+        assert_eq!(name("http://192.168.1.10/"), "192-168-1-10");
+        assert_eq!(name("https://xn--bcher-kva.de/"), "xn--bcher-kva");
+        assert_eq!(name("http://[::1]/"), "1");
+    }
+
+    #[test]
+    fn app_config_parses() {
+        let url = "https://www.github.com/a?b=\"c\"".parse().unwrap();
+        let text = app_config("github", "Git \"Hub\"\n", &url);
+        let config = Config::parse(&text).unwrap().app.unwrap();
+        assert_eq!(config.name, "github");
+        assert_eq!(config.title.as_deref(), Some("Git \"Hub\""));
+        assert_eq!(config.url, url);
+        assert_eq!(config.allowed_hosts, ["www.github.com"]);
+        assert!(text.contains("# allowed_hosts = "));
+        let text = app_config("x", "  ", &url);
+        assert_eq!(
+            Config::parse(&text).unwrap().app.unwrap().title.as_deref(),
+            Some("x")
+        );
+        // Uncommenting every key gives a valid config.
+        let uncommented: String = text
+            .lines()
+            .filter(|l| !l.starts_with("# WebOverlay") && !l.starts_with("# Script"))
+            .map(|l| l.strip_prefix("# ").unwrap_or(l).to_owned() + "\n")
+            .collect();
+        assert!(Config::parse(&uncommented).is_ok(), "{uncommented}");
+    }
+
+    #[test]
     fn new_config_example_parses() {
         let uncommented: String = NEW_CONFIG
             .lines()
@@ -767,6 +913,34 @@ mod tests {
         assert_eq!(user_missing.configs.len(), 1);
         assert!(!user_missing.configs[0].exists);
         assert!(user_missing.has_config(&missing));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn bookmarks_merge_and_sort() {
+        let dir = temp_dir("bookmarks");
+        let write = |file: &str, name: &str, title: &str| {
+            let path = dir.join(file);
+            let toml =
+                format!("[app]\nname = \"{name}\"\nurl = \"https://a.com\"\ntitle = \"{title}\"");
+            fs::write(&path, toml).unwrap();
+            path
+        };
+        let zed = write("zed.toml", "zed", "Zed");
+        let alpha = write("alpha.toml", "alpha", "alpha");
+        let missing = dir.join("missing.toml");
+        let mut recent = entry(zed.to_str().unwrap(), "zed");
+        recent.title = "Zed".into();
+        let list = bookmarks_from(sources_from(
+            vec![recent, entry(missing.to_str().unwrap(), "gone")],
+            vec![("user", zed.clone()), ("added", alpha.clone())],
+        ));
+        let names: Vec<_> = list
+            .iter()
+            .map(|b| (b.title.as_str(), b.config.clone()))
+            .collect();
+        // One per config + app, unavailable recent apps left out, case-insensitive title order.
+        assert_eq!(names, [("alpha", alpha), ("Zed", zed)]);
         fs::remove_dir_all(dir).unwrap();
     }
 }

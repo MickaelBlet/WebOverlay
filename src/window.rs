@@ -13,6 +13,7 @@ use tauri::{
     WebviewWindow, WebviewWindowBuilder, Window, WindowEvent, Wry,
 };
 
+use crate::browser;
 use crate::config::{AppConfig, HexColor};
 use crate::crash;
 use crate::download;
@@ -23,6 +24,17 @@ use crate::tabs;
 use crate::vault;
 
 pub const HEADER_HEIGHT: f64 = 30.0;
+/// Header of the browser window: tab strip, toolbar and bookmarks bar (`dist/header.html`).
+pub const BROWSER_HEADER_HEIGHT: f64 = 94.0;
+
+/// Header height of window `window`.
+pub fn header_height(window: &str) -> f64 {
+    if browser::is_browser(window) {
+        BROWSER_HEADER_HEIGHT
+    } else {
+        HEADER_HEIGHT
+    }
+}
 
 /// `--bg` of the local pages (light, dark), painted before they load to avoid a white flash.
 pub const HEADER_BG: (Color, Color) =
@@ -36,9 +48,14 @@ pub struct AppWindow {
     pub scripts: Vec<String>,
     /// Decoded `icon` of the config (replaces the favicon).
     pub icon: Option<tauri::image::Image<'static>>,
+    /// `icon` as a `data:` URL, for the header.
+    pub icon_url: Option<String>,
     pub profile_dir: PathBuf,
-    /// Absolute path of the config file the app comes from.
+    /// Absolute path of the config file the app comes from (empty for `web`).
     pub config_path: PathBuf,
+    /// Free browsing tab of the browser window (`browser::web_app`): no config, every host
+    /// allowed, no vault / editor.
+    pub web: bool,
 }
 
 pub fn header_label(window: &str) -> String {
@@ -93,9 +110,10 @@ pub fn show_when_loaded(window: WebviewWindow, payload: tauri::webview::PageLoad
 /// Settings shared by the content webview and popups (`WebviewBuilder` / `WebviewWindowBuilder`
 /// of webview `$label`). Downloads are tracked natively (`download::setup`).
 macro_rules! configure {
-    ($builder:expr, $label:expr, $handle:expr, $app:expr) => {{
+    ($builder:expr, $label:expr, $window:expr, $handle:expr, $app:expr) => {{
         let app: &Arc<AppWindow> = $app;
         let label: String = $label;
+        let window: String = $window;
         let mut builder = $builder
             .data_directory(app.profile_dir.clone())
             .on_navigation({
@@ -107,7 +125,7 @@ macro_rules! configure {
             .on_new_window({
                 let app = app.clone();
                 let handle = $handle.clone();
-                move |url, features| new_window(&handle, &app, &label, url, features)
+                move |url, features| new_window(&handle, &app, &window, &label, url, features)
             });
         if let Some(ua) = &app.config.user_agent {
             builder = builder.user_agent(ua);
@@ -134,27 +152,67 @@ pub fn open(handle: &AppHandle, app: Arc<AppWindow>) -> Result<()> {
     let window = builder.build()?;
     icon::apply_configured(&window, &app);
     icon::set_app_id(&window, &app);
-    header::register(handle, &label, app.clone());
-    // Shows through the content area until the site has loaded.
-    let _ = window.set_background_color(Some(theme_color(&window, PAGE_BG)));
-
+    header::register(handle, &label, Some(app.clone()));
     // Same data directory as the content: one browser environment per app.
-    let header_view =
-        WebviewBuilder::new(header_label(&label), WebviewUrl::App("header.html".into()))
-            .data_directory(app.profile_dir.clone())
-            .background_color(match app.config.header.color {
-                Some(HexColor(r, g, b)) => Color(r, g, b, 0xff),
-                None => theme_color(&window, HEADER_BG),
-            })
-            .initialization_script(header::setup_script(&app.config.header))
-            .on_page_load(|webview, payload| {
-                if payload.event() == PageLoadEvent::Finished {
-                    let _ = webview.window().show();
-                    header::push_state(webview.app_handle(), webview.window().label());
-                }
-            });
+    let header_view = header_builder(&window, app.profile_dir.clone())
+        .background_color(match app.config.header.color {
+            Some(HexColor(r, g, b)) => Color(r, g, b, 0xff),
+            None => theme_color(&window, HEADER_BG),
+        })
+        .initialization_script(header::setup_script(&app.config.header, false));
+    add_header(&window, header_view)?;
+    open_tab(
+        &window,
+        &app,
+        app.config.url.clone(),
+        tabs::Place::End,
+        true,
+    )?;
+    Ok(())
+}
 
-    let (header_rect, _) = layout_rects(&window)?;
+/// The browser window (`browser::LABEL`): apps open in its tabs, the first one is the home page.
+pub fn open_browser(handle: &AppHandle) -> Result<()> {
+    let window = WindowBuilder::new(handle, browser::LABEL)
+        .title("WebOverlay")
+        .inner_size(1200.0, 800.0)
+        .min_inner_size(480.0, 300.0)
+        .center()
+        .decorations(false)
+        .visible(false)
+        .build()?;
+    icon::set_launcher_id(&window);
+    header::register(handle, browser::LABEL, None);
+    let header_view = header_builder(&window, browser::profile_dir()?)
+        .background_color(theme_color(&window, HEADER_BG))
+        .initialization_script(header::setup_script(&Default::default(), true));
+    add_header(&window, header_view)?;
+    open_home_tab(&window, tabs::Place::End, true)?;
+    browser::refresh_bookmarks_later(handle);
+    Ok(())
+}
+
+fn header_builder(window: &Window, profile_dir: PathBuf) -> WebviewBuilder<Wry> {
+    // Shows through the content area until the site has loaded.
+    let _ = window.set_background_color(Some(theme_color(window, PAGE_BG)));
+    WebviewBuilder::new(
+        header_label(window.label()),
+        WebviewUrl::App("header.html".into()),
+    )
+    .data_directory(profile_dir)
+    .on_page_load(|webview, payload| {
+        if payload.event() == PageLoadEvent::Finished {
+            let _ = webview.window().show();
+            let handle = webview.app_handle();
+            header::push_state(handle, webview.window().label());
+            header::push_bookmarks(handle, webview.window().label());
+        }
+    })
+}
+
+/// Adds the header webview to `window` and the window event handlers.
+fn add_header(window: &Window, header_view: WebviewBuilder<Wry>) -> Result<()> {
+    let (header_rect, _) = layout_rects(window)?;
     let header_webview = window.add_child(header_view, header_rect.position, header_rect.size)?;
     #[cfg(target_os = "linux")]
     fix_header_height(&header_webview);
@@ -163,13 +221,6 @@ pub fn open(handle: &AppHandle, app: Arc<AppWindow>) -> Result<()> {
     #[cfg(target_os = "linux")]
     header::native_menu::setup(&header_webview);
     crash::setup(&header_webview);
-    open_tab(
-        &window,
-        &app,
-        app.config.url.clone(),
-        tabs::Place::End,
-        true,
-    )?;
 
     window.on_window_event({
         let window = window.clone();
@@ -177,6 +228,10 @@ pub fn open(handle: &AppHandle, app: Arc<AppWindow>) -> Result<()> {
             WindowEvent::Resized(_) => {
                 relayout(&window);
                 header::push_state(window.app_handle(), window.label());
+            }
+            WindowEvent::Focused(true) if browser::is_browser(window.label()) => {
+                // Configs may have been edited or added meanwhile.
+                browser::refresh_bookmarks_later(window.app_handle());
             }
             WindowEvent::Destroyed => header::unregister(window.app_handle(), window.label()),
             _ => {}
@@ -195,12 +250,20 @@ pub fn open_tab(
     select: bool,
 ) -> Result<Webview> {
     let handle = window.app_handle();
-    let id = header::add_tab(handle, window.label(), &url, place, select)
-        .ok_or_else(|| anyhow::anyhow!("unknown window {}", window.label()))?;
+    let id = header::add_tab(
+        handle,
+        window.label(),
+        &url,
+        Some(app.clone()),
+        place,
+        select,
+    )
+    .ok_or_else(|| anyhow::anyhow!("unknown window {}", window.label()))?;
     let label = content_label(window.label(), id);
     let content_view = configure!(
         WebviewBuilder::new(&label, WebviewUrl::External(url)),
         label.clone(),
+        window.label().to_owned(),
         handle,
         app
     )
@@ -233,6 +296,56 @@ pub fn open_tab(
         header::refresh_favicon(&webview);
     });
 
+    let content = add_content(window, id, content_view)?;
+    download::setup(
+        &content,
+        download::Owner {
+            window: window.clone(),
+            app: app.clone(),
+        },
+        None,
+    );
+    if app.config.zoom != 1.0 {
+        let _ = content.set_zoom(app.config.zoom);
+    }
+    show_new_tab(window, select);
+    Ok(content)
+}
+
+/// Opens the home page (`dist/launcher.html`, app list) in a new tab of the browser window.
+/// Local page: no user scripts, no navigation away, it may call the `launcher_*` commands.
+pub fn open_home_tab(window: &Window, place: tabs::Place, select: bool) -> Result<Webview> {
+    let handle = window.app_handle();
+    let url: Url = "weboverlay://home".parse().expect("valid url");
+    let id = header::add_tab(handle, window.label(), &url, None, place, select)
+        .ok_or_else(|| anyhow::anyhow!("unknown window {}", window.label()))?;
+    let label = content_label(window.label(), id);
+    let content_view = WebviewBuilder::new(&label, WebviewUrl::App("launcher.html".into()))
+        .data_directory(browser::profile_dir()?)
+        .background_color(theme_color(window, PAGE_BG))
+        // Links of the home page (none) never leave it.
+        .on_navigation(|url| matches!(url.scheme(), "tauri" | "http" | "https") && is_local(url))
+        .on_new_window(|_, _| NewWindowResponse::Deny)
+        .on_page_load(|webview, payload| {
+            if payload.event() == PageLoadEvent::Finished
+                && header::set_loaded(webview.app_handle(), webview.label())
+            {
+                let _ = webview.show();
+            }
+        });
+    let content = add_content(window, id, content_view)?;
+    show_new_tab(window, select);
+    Ok(content)
+}
+
+/// URL of the local pages (`tauri://localhost` on Linux, `http(s)://tauri.localhost` on Windows).
+fn is_local(url: &Url) -> bool {
+    matches!(url.host_str(), Some("localhost" | "tauri.localhost"))
+}
+
+/// Adds content webview `content_view` of tab `id` to `window`, hidden until its first load.
+fn add_content(window: &Window, id: u64, content_view: WebviewBuilder<Wry>) -> Result<Webview> {
+    let handle = window.app_handle();
     let (_, content_rect) = layout_rects(window)?;
     let content = match window.add_child(content_view, content_rect.position, content_rect.size) {
         Ok(content) => content,
@@ -244,25 +357,25 @@ pub fn open_tab(
     #[cfg(target_os = "linux")]
     attach_resize_handler(&content);
     content.hide()?;
-    download::setup(&content, window.clone(), None);
     crash::setup(&content);
     crate::find::setup(&content);
-    if app.config.zoom != 1.0 {
-        let _ = content.set_zoom(app.config.zoom);
-    }
+    Ok(content)
+}
+
+fn show_new_tab(window: &Window, select: bool) {
+    let handle = window.app_handle();
     if select {
         tabs::show_active(handle, window.label(), None);
     } else {
         header::push_state(handle, window.label());
     }
-    Ok(content)
 }
 
 fn layout_rects(window: &Window) -> tauri::Result<(Rect, Rect)> {
     let size = window
         .inner_size()?
         .to_logical::<f64>(window.scale_factor()?);
-    let header_height = HEADER_HEIGHT.min(size.height);
+    let header_height = header_height(window.label()).min(size.height);
     let header = Rect {
         position: LogicalPosition::new(0.0, 0.0).into(),
         size: LogicalSize::new(size.width, header_height).into(),
@@ -278,10 +391,11 @@ fn layout_rects(window: &Window) -> tauri::Result<(Rect, Rect)> {
 /// height equally: make the header a fixed-height, non-expanding child instead.
 #[cfg(target_os = "linux")]
 fn fix_header_height(header: &tauri::Webview) {
-    let _ = header.with_webview(|webview| {
+    let height = header_height(header.window().label());
+    let _ = header.with_webview(move |webview| {
         use gtk::prelude::*;
         let widget = webview.inner();
-        widget.set_size_request(-1, HEADER_HEIGHT as i32);
+        widget.set_size_request(-1, height as i32);
         if let Some(parent) = widget.parent().and_then(|p| p.downcast::<gtk::Box>().ok()) {
             parent.set_child_packing(&widget, false, true, 0, gtk::PackType::Start);
         }
@@ -460,13 +574,14 @@ fn tab_request(url: &Url) -> Option<(Url, bool)> {
 fn new_window(
     handle: &AppHandle,
     app: &Arc<AppWindow>,
+    window: &str,
     opener: &str,
     url: Url,
     features: NewWindowFeatures,
 ) -> NewWindowResponse<Wry> {
     if let Some((url, background)) = tab_request(&url) {
         if is_allowed(&app.config, &url) {
-            tabs::open_later(handle, &app.config.name, url, background);
+            tabs::open_later(handle, window, app.clone(), url, background);
         } else {
             leave(handle, app, opener, &url);
         }
@@ -485,6 +600,7 @@ fn new_window(
     let result = configure!(
         WebviewWindowBuilder::new(handle, &label, blank),
         label.clone(),
+        window.to_owned(),
         handle,
         app
     )
@@ -495,20 +611,27 @@ fn new_window(
     })
     .build();
     match result {
-        Ok(window) => {
-            icon::set_app_id(&window.as_ref().window(), app);
+        Ok(popup) => {
+            icon::set_app_id(&popup.as_ref().window(), app);
             if let Some(image) = &app.icon {
-                icon::set_window_icon(&window.as_ref().window(), image.clone());
+                icon::set_window_icon(&popup.as_ref().window(), image.clone());
             }
             let parent = handle
-                .get_window(&app.config.name)
-                .unwrap_or_else(|| window.as_ref().window());
-            download::setup(window.as_ref(), parent, Some(window.clone()));
-            crash::setup(window.as_ref());
+                .get_window(window)
+                .unwrap_or_else(|| popup.as_ref().window());
+            download::setup(
+                popup.as_ref(),
+                download::Owner {
+                    window: parent,
+                    app: app.clone(),
+                },
+                Some(popup.clone()),
+            );
+            crash::setup(popup.as_ref());
             if app.config.zoom != 1.0 {
-                let _ = window.set_zoom(app.config.zoom);
+                let _ = popup.set_zoom(app.config.zoom);
             }
-            NewWindowResponse::Create { window }
+            NewWindowResponse::Create { window: popup }
         }
         Err(e) => {
             eprintln!("weboverlay: cannot open popup for {url}: {e}");

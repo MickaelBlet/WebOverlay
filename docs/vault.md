@@ -18,8 +18,8 @@ opens the vault, also when the app is not running (`--edit`).
 - Linux without a Secret Service: start with `--password-store=basic` (as in Chromium) to keep
   the passwords in `<local data dir>/weboverlay/vault/<app id>.basic-secrets.json` instead, a
   **plaintext** file readable by your user only (mode 600), with its own login list
-  (`<app id>.basic.json`): the two stores don't share logins. The launcher passes the option on
-  to the apps and editors it opens.
+  (`<app id>.basic.json`): the two stores don't share logins. Apps opened in the browser window
+  use it too, and it is passed on to the editors it opens.
 - The list of logins (origins and usernames, no passwords) is kept in
   `<local data dir>/weboverlay/vault/<app id>.json`, per app and config file.
 - Logins are entered by hand: forms submitted in the page are not captured.

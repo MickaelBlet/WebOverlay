@@ -14,9 +14,9 @@ Linux and Windows.
 - Off-host links open in the system browser; [downloads](docs/app-window.md#downloads) stay in the app (save dialog, downloads window).
 - [Vault](docs/vault.md): logins saved in the system keyring, filled into login forms.
 - Remote pages get no Tauri IPC access.
-- [Launcher](docs/launcher.md) listing your apps, and a built-in [editor](docs/editor.md) for configs, scripts and styles.
+- [Browser window](docs/browser.md) with your apps as bookmarks, each opened in a tab, web browsing and search from its home tab (`Create app` turns a page into an app), and a built-in [editor](docs/editor.md) for configs, scripts and styles.
 
-<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/launcher-dark.svg"><img src="docs/images/launcher.svg" alt="WebOverlay launcher"></picture></p>
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/browser-dark.svg"><img src="docs/images/browser.svg" alt="WebOverlay browser window"></picture></p>
 
 ## Quick start
 
@@ -30,7 +30,7 @@ scripts = [{ path = "board/main.js" }]
 
 ```sh
 weboverlay --config config.toml    # open the app
-weboverlay                         # launcher: create, import, edit and open configs
+weboverlay                         # browser window: apps as bookmarks / tabs; create, import, edit configs
 ```
 
 ## Build
@@ -47,7 +47,7 @@ See [Building](docs/building.md).
 [Getting started](docs/getting-started.md) ·
 [Configuration](docs/configuration.md) ·
 [App window](docs/app-window.md) ·
-[Launcher](docs/launcher.md) ·
+[Browser window](docs/browser.md) ·
 [Editor](docs/editor.md) ·
 [Vault](docs/vault.md) ·
 [Building](docs/building.md) ·

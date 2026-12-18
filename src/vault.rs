@@ -328,7 +328,7 @@ fn fill_script(origin: &str, username: &str, password: &str) -> String {
 /// `[app.vault] fill = "auto"`: fills the only login saved for the page origin. From a thread.
 pub fn autofill(content: &Webview) {
     let handle = content.app_handle();
-    let Some(app) = header::app(handle, content.window().label()) else {
+    let Some(app) = header::tab_app(handle, content.label()) else {
         return;
     };
     if app.config.vault.fill != VaultFill::Auto {
@@ -402,7 +402,7 @@ fn open(handle: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
-/// Vault of the app of this process.
+/// Vault of the current app.
 struct Current {
     id: String,
     content: Option<Webview>,
@@ -410,15 +410,15 @@ struct Current {
     home: String,
 }
 
-/// Vault id, content webview and home origin of the app of this process (one app per process). Without app
-/// window (editor-only process, `--edit`), the app of the edited config: logins can be managed,
-/// not filled.
+/// Vault id, content webview and home origin of the current app (`header::current_app`: app of
+/// the active tab). Without one (editor-only process, `--edit`), the app of the edited config:
+/// logins can be managed, not filled.
 fn current(webview: &Webview) -> Result<Current, String> {
     if webview.label() != VAULT_LABEL {
         return Err("not allowed".into());
     }
     let handle = webview.app_handle();
-    if let Some((label, app)) = header::first_app(handle) {
+    if let Some((label, app)) = header::current_app(handle) {
         return Ok(Current {
             id: app_id(&app),
             content: crate::tabs::active_content(handle, &label),

@@ -128,12 +128,53 @@ const HEADER_TABS_STATE = {
   url: `${ORIGIN}/reports`,
 };
 
+// Browser window (docs/browser.md): home tab and two app tabs, the launcher apps as bookmarks.
+const BROWSER_TABS = [
+  { id: 0, home: true, title: "", url: "weboverlay://home", favicon: "", failed: false },
+  { id: 1, home: false, title: "My Web App", url: `${ORIGIN}/`, favicon: SITE_ICON, failed: false },
+  { id: 2, home: false, title: "Team Chat", url: "https://chat.example.com/", favicon: dataUrl("icons/chat.svg"), failed: false },
+];
+const DEFAULT_THEME = { vars: [], color_scheme: null, hide: [], browser: false };
+const BROWSER_STATE = {
+  ...HEADER_STATE,
+  tabs: BROWSER_TABS,
+  active: 0,
+  title: "",
+  url: "weboverlay://home",
+  favicon: "",
+  downloads: false,
+  home: true,
+  theme: DEFAULT_THEME,
+};
+const BROWSER_APP_STATE = {
+  ...HEADER_STATE,
+  tabs: BROWSER_TABS,
+  active: 1,
+  home: false,
+  theme: HEADER_SETUP,
+};
+// Web tab (address typed in the home tab): `create_app` button, no vault / edit.
+const BROWSER_WEB_STATE = {
+  ...BROWSER_STATE,
+  tabs: [...BROWSER_TABS, { id: 3, home: false, title: "My Web App", url: `${ORIGIN}/`, favicon: SITE_ICON, failed: false }],
+  active: 3,
+  title: "My Web App",
+  url: `${ORIGIN}/`,
+  favicon: SITE_ICON,
+  home: false,
+  web: true,
+};
+const BOOKMARKS = [...APPS]
+  .sort((a, b) => a[1].localeCompare(b[1]))
+  .map(([name, title]) => ({ config: `${DIR}/${name}.toml`, app: name, title, icon: dataUrl(`icons/${name}.svg`) }));
+
 // Init script of every frame: IPC stub, header setup, injected demo script in the site.
 const stub = (extra = "") => `(() => {
   const FILES = ${JSON.stringify(FILES)};
   const SCHEMA = ${readFileSync(schemaPath, "utf8")};
   const STUBS = {
     launcher_list: ${JSON.stringify(LAUNCHER)},
+    launcher_settings: { search_url: "https://www.google.com/search?q=%s" },
     vault_list: ${JSON.stringify(VAULT)},
     downloads_list: ${JSON.stringify(DOWNLOADS)},
     editor_schema: SCHEMA,
@@ -162,7 +203,9 @@ const stub = (extra = "") => `(() => {
     },
   };
   if (location.pathname.endsWith("/dist/header.html")) {
-    window.weboverlaySetup = ${JSON.stringify(HEADER_SETUP)};
+    window.weboverlaySetup = parent.location.pathname.endsWith("/browser.html")
+      ? { ...${JSON.stringify(DEFAULT_THEME)}, browser: true }
+      : ${JSON.stringify(HEADER_SETUP)};
   }
   const site = location.pathname.endsWith("/site/index.html");
   addEventListener("DOMContentLoaded", () => {
@@ -200,7 +243,37 @@ const SCENES = [
     themes: ["light"],
     run: (page) => page.eval(`window.weboverlay.update(${JSON.stringify(HEADER_TABS_STATE)})`),
   },
-  { name: "launcher", url: dist("launcher.html"), size: [570, 400] },
+  {
+    name: "browser",
+    url: `${base}/docs/screenshots/browser.html`,
+    size: [900, 520],
+    run: (page) => page.eval(`(() => {
+      const header = document.getElementById("header").contentWindow.weboverlay;
+      header.bookmarks(${JSON.stringify(BOOKMARKS)});
+      header.update(${JSON.stringify(BROWSER_STATE)});
+    })()`),
+  },
+  {
+    name: "browser-app",
+    url: `${base}/docs/screenshots/browser.html?content=site/index.html`,
+    size: [900, 360],
+    themes: ["light"], // `[app.header] color` set: same in both themes
+    run: (page) => page.eval(`(() => {
+      const header = document.getElementById("header").contentWindow.weboverlay;
+      header.bookmarks(${JSON.stringify(BOOKMARKS)});
+      header.update(${JSON.stringify(BROWSER_APP_STATE)});
+    })()`),
+  },
+  {
+    name: "browser-web",
+    url: `${base}/docs/screenshots/browser.html?content=site/index.html`,
+    size: [900, 360],
+    run: (page) => page.eval(`(() => {
+      const header = document.getElementById("header").contentWindow.weboverlay;
+      header.bookmarks(${JSON.stringify(BOOKMARKS)});
+      header.update(${JSON.stringify(BROWSER_WEB_STATE)});
+    })()`),
+  },
   { name: "editor", url: dist("editor.html"), size: [1000, 700], wait: 1500 },
   {
     name: "editor-completion",

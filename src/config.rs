@@ -357,6 +357,28 @@ impl Config {
 }
 
 impl AppConfig {
+    /// Config of the free browsing tabs of the browser window: every host allowed, no script.
+    pub fn web(url: Url) -> Self {
+        AppConfig {
+            name: "web".to_owned(),
+            url,
+            title: None,
+            width: default_width(),
+            height: default_height(),
+            maximized: false,
+            center: false,
+            zoom: default_zoom(),
+            user_agent: None,
+            icon: None,
+            allowed_hosts: vec!["*".to_owned()],
+            open_downloads: Vec::new(),
+            scripts: Vec::new(),
+            styles: Vec::new(),
+            header: HeaderConfig::default(),
+            vault: VaultConfig::default(),
+        }
+    }
+
     /// A download named `file_name` is opened without the save dialog (`open_downloads`).
     pub fn opens_download(&self, file_name: &str) -> bool {
         let name = file_name.to_lowercase();
