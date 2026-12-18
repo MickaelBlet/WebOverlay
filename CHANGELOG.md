@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Browser window: browse any site from the home tab. Type an address or a search in the address field or in the home page search field (`Enter` when no app matches, or the `Open …` / `Search the web for …` button): it opens in a web tab, without config, where every host is allowed (profile shared with the home tab, no vault). Text that isn't an address is searched with Google by default; the search engine (`%s` = searched text) is set in the `Configs` menu of the home page. See [Browser window](docs/browser.md#web-tabs).
+- Vault: `[app.vault] shared = "<name>"` gives several apps one shared vault (same logins in every app with the same name, from any config file); without it, each app keeps its own vault. The vault window shows `Shared: <name>`. See [Vault](docs/vault.md#shared-vault).
 - Browser window: the `Create app` button of a web tab saves a config for the current page (name from the host, page title, URL, and the commented optional keys), adds it to the home page and the bookmarks, reopens the tab as this app and opens the config in the editor.
 
 ### Fixed
