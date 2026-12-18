@@ -5,6 +5,21 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- `weboverlay` without `--config` now opens a browser window instead of the launcher: a tab strip, a toolbar with an address field, and a bookmarks bar listing your apps. A bookmark opens its app in a tab of this window (in place of the home tab, or in a background tab with `Ctrl` / `Shift` / middle click), with its own scripts, styles, profile, allowed hosts, zoom, vault and icon; the header takes the colors of the active tab's app. The home tab (`+`, `Ctrl+T`) is the former launcher grid, where configs are still created, imported and edited. Bookmarks without room in the bar are in a `»` menu. `weboverlay --config <path>` still opens one app in its own window. See [Browser window](docs/browser.md). Maximized, its tabs can be clicked from the top edge of the screen.
+
+### Added
+
+- Browser window: browse any site from the home tab. Type an address or a search in the address field or in the home page search field (`Enter` when no app matches, or the `Open …` / `Search the web for …` button): it opens in a web tab, without config, where every host is allowed (profile shared with the home tab, no vault). Text that isn't an address is searched with Google by default; the search engine (`%s` = searched text) is set in the `Configs` menu of the home page. See [Browser window](docs/browser.md#web-tabs).
+- Browser window: the `Create app` button of a web tab saves a config for the current page (name from the host, page title, URL, and the commented optional keys), adds it to the home page and the bookmarks, reopens the tab as this app and opens the config in the editor.
+
+### Fixed
+
+- Tabs: a long page title no longer wraps onto several lines; it is cut with `…`.
+
 ## [0.2.13] - 2026-12-08
 
 ### Added
