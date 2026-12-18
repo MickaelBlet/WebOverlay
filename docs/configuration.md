@@ -29,6 +29,7 @@ hide = ["zoom", "edit"]            # optional, header items not shown
 
 [app.vault]                        # optional
 fill = "button"                    # optional, `button` (default) or `auto`
+shared = "work"                    # optional, vault shared with the apps of the same name
 ```
 
 | Field     | Values |
@@ -36,6 +37,7 @@ fill = "button"                    # optional, `button` (default) or `auto`
 | `run_at`  | `document-start` (before page scripts), `document-end` (DOMContentLoaded, default), `document-idle` (load) |
 | `matches` | Wildcards (`*`) on `location.href`, case-insensitive; empty = every page |
 | `fill`    | `button`: header vault button only (default); `auto`: also on page load when exactly one login is saved for the page origin |
+| `shared`  | Name (`[A-Za-z0-9_-]+`) of a vault shared by every app with the same `shared`; default: the app's own vault. See [Vault](vault.md#shared-vault) |
 | `hide`    | `back`, `forward`, `reload`, `home`, `favicon`, `title`, `url`, `zoom` (the 3 zoom buttons), `downloads`, `vault`, `edit`, `devtools`, `external` (window controls always stay) |
 
 Paths are relative to the config file. Files are read at startup: restart the app after editing

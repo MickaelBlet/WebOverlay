@@ -21,7 +21,23 @@ opens the vault, also when the app is not running (`--edit`).
   (`<app id>.basic.json`): the two stores don't share logins. Apps opened in the browser window
   use it too, and it is passed on to the editors it opens.
 - The list of logins (origins and usernames, no passwords) is kept in
-  `<local data dir>/weboverlay/vault/<app id>.json`, per app and config file.
+  `<local data dir>/weboverlay/vault/<app id>.json`, per app and config file
+  (`shared.<name>.json` for a shared vault).
 - Logins are entered by hand: forms submitted in the page are not captured.
 - A filled password is readable by every script of that origin, as with any password manager:
   `auto` fills without asking, use it only on sites you trust.
+
+## Shared vault
+
+Each app has its own vault by default. To use the same logins in several apps (same SSO account,
+several apps on one site…), give them the same vault name:
+
+```toml
+[app.vault]
+shared = "work"
+```
+
+Every app with `shared = "work"` (in any config file) then lists, adds and fills the same logins;
+the vault window shows `Shared: work`. The logins of the app's own vault stay where they were
+(not moved): add them again in the shared vault. Any app naming a shared vault can fill, so read,
+its passwords: share only between apps you trust.

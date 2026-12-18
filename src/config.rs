@@ -79,6 +79,9 @@ pub struct AppConfig {
 pub struct VaultConfig {
     #[serde(default)]
     pub fill: VaultFill,
+    /// Name of a vault shared by every app with the same `shared` (`[A-Za-z0-9_-]+`); `None` =
+    /// the app's own vault.
+    pub shared: Option<String>,
 }
 
 /// When saved logins are filled into the login forms of the content.
@@ -313,13 +316,16 @@ impl Config {
     pub fn parse(text: &str) -> Result<Self> {
         let mut config: Self = toml::from_str(text)?;
         if let Some(app) = &mut config.app {
-            if app.name.is_empty()
-                || !app
-                    .name
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-            {
+            if !is_name(&app.name) {
                 bail!("app name {:?} must match [A-Za-z0-9_-]+", app.name);
+            }
+            if let Some(shared) = &app.vault.shared {
+                if !is_name(shared) {
+                    bail!(
+                        "app {:?}: vault shared name {shared:?} must match [A-Za-z0-9_-]+",
+                        app.name
+                    );
+                }
             }
             if !(ZOOM_MIN..=ZOOM_MAX).contains(&app.zoom) {
                 bail!(
@@ -417,6 +423,14 @@ pub fn wildcard_match(pattern: &str, text: &str) -> bool {
         }
     }
     pattern[p..].iter().all(|&c| c == '*')
+}
+
+/// `[A-Za-z0-9_-]+`: app names and shared vault names (window labels, file names).
+fn is_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
 #[cfg(test)]
@@ -534,6 +548,18 @@ mod tests {
         );
         assert!(fill("[app.vault]\nfill = \"always\"").is_err());
         assert!(fill("[app.vault]\nother = 1").is_err());
+        let shared = |extra: &str| {
+            Config::parse(&format!("{base}{extra}")).map(|c| c.app.unwrap().vault.shared)
+        };
+        assert_eq!(shared("").unwrap(), None);
+        assert_eq!(
+            shared("[app.vault]\nshared = \"perso-1\"")
+                .unwrap()
+                .as_deref(),
+            Some("perso-1")
+        );
+        assert!(shared("[app.vault]\nshared = \"\"").is_err());
+        assert!(shared("[app.vault]\nshared = \"a/b\"").is_err());
     }
 
     #[test]

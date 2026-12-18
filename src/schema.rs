@@ -364,6 +364,16 @@ pub static SCHEMA: &[KeyDoc] = &[
             "\"$0\"",
         )
     },
+    key(
+        "app.vault",
+        "shared",
+        "string",
+        None,
+        "Name of a vault shared by every app with the same `shared` name (`[A-Za-z0-9_-]+`): \
+         their logins are the same. Without it, the app has its own vault. Any app naming it \
+         can fill (and read) these passwords.",
+        "\"$0\"",
+    ),
     KeyDoc {
         required: true,
         ..key(

@@ -2,9 +2,11 @@
 //! Windows), entered by hand in the vault window (`dist/vault.html`) and filled into the login
 //! forms of the content, from the header `vault` button or on page load (`[app.vault] fill`).
 //!
-//! One keyring entry per login (service `SERVICE`, user `<app id>|<origin>|<username>`). Keyring
-//! stores can't list their entries, so the logins of an app are listed in a non-secret index,
-//! `<local data dir>/weboverlay/vault/<app id>.json` (origins and usernames, never passwords).
+//! One keyring entry per login (service `SERVICE`, user `<vault id>|<origin>|<username>`). Keyring
+//! stores can't list their entries, so the logins of a vault are listed in a non-secret index,
+//! `<local data dir>/weboverlay/vault/<vault id>.json` (origins and usernames, never passwords).
+//! Vault id = the app id (`icon::app_id`), or `shared.<name>` with `[app.vault] shared = "<name>"`
+//! (one vault for every app naming it; app ids start with `dev.`, so they can't clash).
 //!
 //! Passwords reach a page only through `fill_script`, evaluated in the content after its origin
 //! was checked against the login's (again by the script itself, against a navigation race).
@@ -22,7 +24,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, Url, Webview, WebviewUrl, WebviewWindowBuilder};
 
-use crate::config::{Config, VaultFill};
+use crate::config::{AppConfig, Config, VaultFill};
 use crate::editor;
 use crate::header;
 use crate::icon;
@@ -97,9 +99,17 @@ fn keyring_error(e: keyring_core::Error) -> String {
     }
 }
 
-/// Vault id of `app`: its AppUserModelID (config path hash + name).
+/// Vault id of `app`: `shared.<name>` for a shared vault, else its AppUserModelID (config path
+/// hash + name).
 fn app_id(app: &AppWindow) -> String {
-    icon::app_id(&app.config_path, &app.config.name)
+    vault_id(&app.config_path, &app.config)
+}
+
+fn vault_id(config_path: &Path, app: &AppConfig) -> String {
+    match &app.vault.shared {
+        Some(name) => format!("shared.{name}"),
+        None => icon::app_id(config_path, &app.name),
+    }
 }
 
 fn vault_dir() -> Result<PathBuf, String> {
@@ -405,6 +415,8 @@ fn open(handle: &AppHandle) -> tauri::Result<()> {
 /// Vault of the current app.
 struct Current {
     id: String,
+    /// `[app.vault] shared` name.
+    shared: Option<String>,
     content: Option<Webview>,
     /// Origin of the app `url`.
     home: String,
@@ -421,6 +433,7 @@ fn current(webview: &Webview) -> Result<Current, String> {
     if let Some((label, app)) = header::current_app(handle) {
         return Ok(Current {
             id: app_id(&app),
+            shared: app.config.vault.shared.clone(),
             content: crate::tabs::active_content(handle, &label),
             home: app.config.url.origin().ascii_serialization(),
         });
@@ -430,7 +443,8 @@ fn current(webview: &Webview) -> Result<Current, String> {
     let config = Config::load(&path).map_err(|e| format!("{e:#}"))?;
     let app = config.app.ok_or("the config has no [app]")?;
     Ok(Current {
-        id: icon::app_id(&path, &app.name),
+        id: vault_id(&path, &app),
+        shared: app.vault.shared.clone(),
         content: None,
         home: app.url.origin().ascii_serialization(),
     })
@@ -451,12 +465,19 @@ pub struct VaultView {
     current: String,
     /// Origin of the app `url`, default site of a new login.
     home: String,
+    /// Shared vault name, `None` for the app's own vault.
+    shared: Option<String>,
     logins: Vec<Login>,
 }
 
 #[tauri::command]
 pub async fn vault_list(webview: Webview) -> Result<VaultView, String> {
-    let Current { id, content, home } = current(&webview)?;
+    let Current {
+        id,
+        shared,
+        content,
+        home,
+    } = current(&webview)?;
     let current = content
         .and_then(|content| content.url().ok())
         .and_then(|url| origin_of(url.as_str()).ok())
@@ -465,6 +486,7 @@ pub async fn vault_list(webview: Webview) -> Result<VaultView, String> {
         Ok(VaultView {
             current,
             home,
+            shared,
             logins: list(&id)?,
         })
     })
@@ -504,6 +526,24 @@ pub async fn vault_fill(webview: Webview, login: Login) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shared_vault_id() {
+        let app = |extra: &str| {
+            Config::parse(&format!(
+                "[app]\nname = \"a\"\nurl = \"https://a.com\"\n{extra}"
+            ))
+            .unwrap()
+            .app
+            .unwrap()
+        };
+        let (one, two) = (Path::new("/x/one.toml"), Path::new("/x/two.toml"));
+        let own = app("");
+        assert_ne!(vault_id(one, &own), vault_id(two, &own));
+        let shared = app("[app.vault]\nshared = \"perso\"");
+        assert_eq!(vault_id(one, &shared), "shared.perso");
+        assert_eq!(vault_id(two, &shared), "shared.perso");
+    }
 
     #[test]
     fn json_files_are_private() {

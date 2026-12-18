@@ -53,6 +53,7 @@ const NEW_CONFIG: &str = r##"# WebOverlay config: one [app] window per file. Scr
 # hide = ["zoom", "edit"]             # back | forward | reload | home | favicon | title | url | zoom | downloads | vault | edit | devtools | external
 # [app.vault]                         # logins saved in the system keyring, added from the header vault button
 # fill = "button"                     # button (default) | auto: on page load when one login matches the page
+# shared = "work"                     # vault shared by every app with the same name (default: own vault)
 "##;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

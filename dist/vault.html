@@ -66,6 +66,7 @@
     min-width: 0;
   }
   #search { flex: 1; }
+  #shared { flex: none; padding: 2px 8px; border-radius: 4px; background: var(--badge); color: var(--accent); font-size: 12px; white-space: nowrap; }
   .btn {
     height: 28px;
     padding: 0 12px;
@@ -142,7 +143,8 @@
 </head>
 <body>
   <div id="bar">
-    <input id="search" type="search" placeholder="Search" spellcheck="false" autocomplete="off">
+    <span id="shared" hidden></span>
+<input id="search" type="search" placeholder="Search" spellcheck="false" autocomplete="off">
     <button id="add" class="btn primary" title="Save a new login">Add login</button>
   </div>
   <div id="error" hidden></div>
@@ -180,7 +182,7 @@
   };
   const svg = (name) => `<svg viewBox="0 0 24 24">${ICONS[name]}</svg>`;
 
-  let state = { current: "", home: "", logins: [] };
+  let state = { current: "", home: "", shared: null, logins: [] };
   // Login being edited (null: new one).
   let editing = null;
 
@@ -301,6 +303,9 @@
       ? "No matching login."
       : "No saved login yet.\nLogins are kept in the system keyring.";
     $("empty").style.whiteSpace = "pre-line";
+    $("shared").hidden = !state.shared;
+    $("shared").textContent = state.shared ? `Shared: ${state.shared}` : "";
+    $("shared").title = state.shared ? `Vault shared by the apps with [app.vault] shared = "${state.shared}"` : "";
   };
 
   async function refresh() {
