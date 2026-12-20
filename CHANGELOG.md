@@ -5,6 +5,12 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- Vault: one login can be used on several sites (`Also on` field of the login form, one URL per line); it is matched and filled on each of them. See [Vault](docs/vault.md).
+
 ## [0.2.14] - 2026-12-18
 
 ### Changed
