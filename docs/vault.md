@@ -7,6 +7,10 @@ into its login form (username and password, never submitted); with no login or s
 the vault window: add, edit, delete, copy the password, or fill one of the page's logins.
 `[app.vault] fill = "auto"` also fills on page load when exactly one login matches.
 
+One login (username + password) can be used on several sites: list the other ones in `Also on`
+(one URL per line, only the origin is kept). It then matches and fills on each of them; the list
+shows its main site (or the current page's) with `+N`, every site in the tooltip.
+
 <p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="images/vault-add-dark.svg"><img src="images/vault-add.svg" alt="Adding a login"></picture></p>
 
 The key button of the editor title bar (or the `WebOverlay: Manage Logins (Vault)` command) always

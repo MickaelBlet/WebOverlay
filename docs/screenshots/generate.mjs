@@ -82,7 +82,7 @@ const VAULT = {
   logins: [
     { origin: ORIGIN, username: "alice@example.com" },
     { origin: ORIGIN, username: "bob@example.com" },
-    { origin: "https://sso.example.com", username: "alice" },
+    { origin: "https://sso.example.com", username: "alice", sites: ["https://wiki.example.com", "https://ci.example.com"] },
   ],
 };
 

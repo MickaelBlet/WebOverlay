@@ -2,7 +2,8 @@
 //! Windows), entered by hand in the vault window (`dist/vault.html`) and filled into the login
 //! forms of the content, from the header `vault` button or on page load (`[app.vault] fill`).
 //!
-//! One keyring entry per login (service `SERVICE`, user `<vault id>|<origin>|<username>`). Keyring
+//! One keyring entry per login (service `SERVICE`, user `<vault id>|<origin>|<username>`; a login
+//! also used on other sites keeps them in the index only, `Login::sites`). Keyring
 //! stores can't list their entries, so the logins of a vault are listed in a non-secret index,
 //! `<local data dir>/weboverlay/vault/<vault id>.json` (origins and usernames, never passwords).
 //! Vault id = the app id (`icon::app_id`), or `shared.<name>` with `[app.vault] shared = "<name>"`
@@ -50,11 +51,26 @@ pub fn basic() -> bool {
     BASIC.get().copied().unwrap_or(false)
 }
 
-/// A saved login (the password stays in the keyring).
+/// A saved login (the password stays in the keyring). Identified by `origin` + `username` (the
+/// keyring entry), `sites` = other origins it is also used on.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Login {
     pub origin: String,
     pub username: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sites: Vec<String>,
+}
+
+impl Login {
+    /// Same keyring entry.
+    fn same(&self, other: &Login) -> bool {
+        self.origin == other.origin && self.username == other.username
+    }
+
+    /// Used on `origin`.
+    fn on(&self, origin: &str) -> bool {
+        self.origin == origin || self.sites.iter().any(|site| site == origin)
+    }
 }
 
 /// `scheme://host[:port]` of an http(s) URL.
@@ -207,28 +223,56 @@ fn list(id: &str) -> Result<Vec<Login>, String> {
     Ok(logins)
 }
 
-/// Logins of vault `id` for the origin of `url`.
+/// Logins of vault `id` used on the origin of `url`.
 fn matching(id: &str, url: &Url) -> Result<Vec<Login>, String> {
     let origin = url.origin().ascii_serialization();
     Ok(list(id)?
         .into_iter()
-        .filter(|login| login.origin == origin)
+        .filter(|login| login.on(&origin))
         .collect())
+}
+
+/// The saved login with the keyring entry of `login` (its sites as saved, not as sent by the page).
+fn stored(id: &str, login: &Login) -> Result<Login, String> {
+    list(id)?
+        .into_iter()
+        .find(|l| l.same(login))
+        .ok_or_else(|| "login not found in the vault".into())
+}
+
+/// `login` with normalized origins: other sites deduplicated, without the main one.
+fn normalize(login: Login) -> Result<Login, String> {
+    let origin = origin_of(&login.origin)?;
+    let mut sites: Vec<String> = Vec::new();
+    for site in login
+        .sites
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+    {
+        let site = origin_of(site)?;
+        if site != origin && !sites.contains(&site) {
+            sites.push(site);
+        }
+    }
+    Ok(Login {
+        origin,
+        username: login.username.trim().to_owned(),
+        sites,
+    })
 }
 
 /// Saves a login, replacing `previous` (edit) when given. An empty `password` keeps the one of
 /// `previous`.
 fn save(id: &str, login: Login, password: &str, previous: Option<Login>) -> Result<(), String> {
-    let login = Login {
-        origin: origin_of(&login.origin)?,
-        username: login.username.trim().to_owned(),
-    };
+    let login = normalize(login)?;
     let _guard = INDEX.lock().unwrap_or_else(|e| e.into_inner());
     let mut logins = read_index(id)?;
-    if previous.as_ref() != Some(&login) && logins.contains(&login) {
+    let replaced = |l: &Login| previous.as_ref().is_some_and(|p| p.same(l));
+    if let Some(other) = logins.iter().find(|l| !replaced(l) && l.same(&login)) {
         return Err(format!(
             "a login for {:?} on {} is already saved",
-            login.username, login.origin
+            other.username, other.origin
         ));
     }
     let password = match (&previous, password) {
@@ -237,13 +281,11 @@ fn save(id: &str, login: Login, password: &str, previous: Option<Login>) -> Resu
         (_, password) => password.to_owned(),
     };
     set_secret(id, &login, &password)?;
-    if let Some(previous) = previous.filter(|previous| *previous != login) {
-        delete_secret(id, &previous)?;
-        logins.retain(|l| *l != previous);
+    if let Some(previous) = previous.as_ref().filter(|previous| !previous.same(&login)) {
+        delete_secret(id, previous)?;
     }
-    if !logins.contains(&login) {
-        logins.push(login);
-    }
+    logins.retain(|l| !replaced(l) && !l.same(&login));
+    logins.push(login);
     write_index(id, &logins)
 }
 
@@ -266,7 +308,7 @@ fn delete(id: &str, login: &Login) -> Result<(), String> {
     let _guard = INDEX.lock().unwrap_or_else(|e| e.into_inner());
     delete_secret(id, login)?;
     let mut logins = read_index(id)?;
-    logins.retain(|l| l != login);
+    logins.retain(|l| !l.same(login));
     write_index(id, &logins)
 }
 
@@ -274,15 +316,16 @@ fn password(id: &str, login: &Login) -> Result<String, String> {
     get_secret(id, login)
 }
 
-/// Fills `login` into the login form of the content page. Blocking (keyring).
+/// Fills `login` (as saved) into the login form of the content page. Blocking (keyring).
 fn fill(content: &Webview, id: &str, login: &Login) -> Result<(), String> {
     let url = content.url().map_err(|e| e.to_string())?;
-    if url.origin().ascii_serialization() != login.origin {
-        return Err(format!("the page is not on {}", login.origin));
+    let origin = url.origin().ascii_serialization();
+    if !login.on(&origin) {
+        return Err(format!("the login is not used on {origin}"));
     }
     let password = password(id, login)?;
     content
-        .eval(fill_script(&login.origin, &login.username, &password))
+        .eval(fill_script(&origin, &login.username, &password))
         .map_err(|e| e.to_string())
 }
 
@@ -520,7 +563,7 @@ pub async fn vault_password(webview: Webview, login: Login) -> Result<String, St
 pub async fn vault_fill(webview: Webview, login: Login) -> Result<(), String> {
     let Current { id, content, .. } = current(&webview)?;
     let content = content.ok_or("the app is not running")?;
-    blocking(move || fill(&content, &id, &login)).await
+    blocking(move || fill(&content, &id, &stored(&id, &login)?)).await
 }
 
 #[cfg(test)]
@@ -590,13 +633,51 @@ mod tests {
 
     #[test]
     fn login_json() {
-        let login = Login {
+        let mut login = Login {
             origin: "https://a.com".into(),
             username: "me".into(),
+            sites: Vec::new(),
         };
         let json = serde_json::to_string(&[&login]).unwrap();
         assert_eq!(json, r#"[{"origin":"https://a.com","username":"me"}]"#);
         let back: Vec<Login> = serde_json::from_str(&json).unwrap();
-        assert_eq!(back, [login]);
+        assert_eq!(back, [login.clone()]);
+        login.sites.push("https://b.com".into());
+        let json = serde_json::to_string(&login).unwrap();
+        assert_eq!(
+            json,
+            r#"{"origin":"https://a.com","username":"me","sites":["https://b.com"]}"#
+        );
+    }
+
+    #[test]
+    fn several_sites() {
+        let login = normalize(Login {
+            origin: "https://a.com/login".into(),
+            username: " me ".into(),
+            sites: vec![
+                "https://B.com/x".into(),
+                " ".into(),
+                "https://a.com:443".into(),
+                "https://b.com".into(),
+                "http://c.com:8080/".into(),
+            ],
+        })
+        .unwrap();
+        assert_eq!(login.origin, "https://a.com");
+        assert_eq!(login.username, "me");
+        assert_eq!(login.sites, ["https://b.com", "http://c.com:8080"]);
+        assert!(login.on("https://a.com") && login.on("http://c.com:8080"));
+        assert!(!login.on("https://c.com"));
+        let bad = Login {
+            sites: vec!["file:///x".into()],
+            ..login.clone()
+        };
+        assert!(normalize(bad).is_err());
+        let other = Login {
+            sites: Vec::new(),
+            ..login.clone()
+        };
+        assert!(login.same(&other));
     }
 }

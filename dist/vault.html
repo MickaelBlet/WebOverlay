@@ -55,7 +55,7 @@
     background: var(--panel);
     flex: none;
   }
-  input {
+  input, textarea {
     height: 28px;
     padding: 0 8px;
     border: 1px solid var(--border);
@@ -135,6 +135,9 @@
   }
   #form h2 { grid-column: 1 / -1; margin: 0 0 2px; font-size: 13px; font-weight: 600; }
   #form label { color: var(--muted); }
+  #form label[for="sites"] { align-self: start; padding-top: 6px; }
+  #sites { height: auto; min-height: 28px; max-height: 96px; padding: 5px 8px; resize: vertical; line-height: 16px; }
+  .more { margin-left: 6px; color: var(--muted); }
   .pass { display: flex; gap: 4px; min-width: 0; }
   .pass input { flex: 1; }
   #toggle { display: grid; place-items: center; width: 28px; padding: 0; }
@@ -154,6 +157,8 @@
     <h2 id="form-title"></h2>
     <label for="origin">Site</label>
     <input id="origin" placeholder="https://example.com" spellcheck="false" required>
+    <label for="sites">Also on</label>
+    <textarea id="sites" rows="1" placeholder="Other sites using this login, one per line" spellcheck="false"></textarea>
     <label for="username">Username</label>
     <input id="username" spellcheck="false" autocomplete="off">
     <label for="password">Password</label>
@@ -183,6 +188,9 @@
   const svg = (name) => `<svg viewBox="0 0 24 24">${ICONS[name]}</svg>`;
 
   let state = { current: "", home: "", shared: null, logins: [] };
+  // Every origin of a login: main site first.
+  const sitesOf = (login) => [login.origin, ...(login.sites || [])];
+  const host = (origin) => origin.replace(/^https:\/\//, "");
   // Login being edited (null: new one).
   let editing = null;
 
@@ -257,12 +265,13 @@
   const render = () => {
     const query = $("search").value.trim().toLowerCase();
     const shown = state.logins
-      .filter((l) => !query || l.origin.toLowerCase().includes(query) || l.username.toLowerCase().includes(query))
+      .filter((l) => !query || sitesOf(l).some((o) => o.toLowerCase().includes(query)) || l.username.toLowerCase().includes(query))
       // Logins of the current page first.
-      .sort((a, b) => (b.origin === state.current) - (a.origin === state.current));
+      .sort((a, b) => sitesOf(b).includes(state.current) - sitesOf(a).includes(state.current));
     $("list").replaceChildren(
       ...shown.map((login) => {
-        const here = login.origin === state.current;
+        const sites = sitesOf(login);
+        const here = sites.includes(state.current);
         const li = document.createElement("li");
         const info = document.createElement("div");
         info.className = "info";
@@ -271,8 +280,15 @@
         user.textContent = login.username || "no username";
         const origin = document.createElement("div");
         origin.className = "origin";
-        origin.textContent = login.origin.replace(/^https:\/\//, "");
-        origin.title = login.origin;
+        // The current page's site when it is one of the others.
+        origin.textContent = host(here ? state.current : login.origin);
+        origin.title = sites.join("\n");
+        if (sites.length > 1) {
+          const more = document.createElement("span");
+          more.className = "more";
+          more.textContent = `+${sites.length - 1}`;
+          origin.append(more);
+        }
         if (here) {
           const badge = document.createElement("span");
           badge.className = "here";
@@ -322,6 +338,7 @@
     editing = login || null;
     $("form-title").textContent = login ? "Edit login" : "New login";
     $("origin").value = login ? login.origin : state.current || state.home;
+    $("sites").value = login ? (login.sites || []).join("\n") : "";
     $("username").value = login ? login.username : "";
     $("password").value = "";
     $("password").type = "password";
@@ -356,7 +373,11 @@
     $("save").disabled = true;
     try {
       await call("vault_save", {
-        login: { origin: $("origin").value, username: $("username").value },
+        login: {
+          origin: $("origin").value,
+          username: $("username").value,
+          sites: $("sites").value.split("\n").map((s) => s.trim()).filter(Boolean),
+        },
         password: $("password").value,
         previous: editing,
       });
