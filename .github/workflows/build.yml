@@ -1,0 +1,85 @@
+# Same builds as scripts/check.sh and scripts/build.sh: everything runs in the Dockerfile through
+# `docker buildx bake` (pinned toolchain, Linux deb/rpm/AppImage, Windows NSIS + portable exe).
+# BuildKit cache mounts (target/, /root/.cache) don't survive between runs; image layers
+# (toolchain, crates) are cached in the GitHub Actions cache, one scope per bake target.
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      fast:
+        description: "Thin LTO + 16 codegen units (scripts/build.sh --fast)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/bake-action@59cb1203cd42bcefd40a1b6d73b589e48c86040e # v7.5.0
+        with:
+          source: .
+          targets: check
+          set: |
+            *.cache-from=type=gha,scope=check
+            *.cache-to=type=gha,scope=check,mode=max
+
+  build:
+    needs: check
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [linux, windows]
+    runs-on: ubuntu-latest
+    env:
+      FAST: ${{ inputs.fast && '1' || '' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/bake-action@59cb1203cd42bcefd40a1b6d73b589e48c86040e # v7.5.0
+        with:
+          source: .
+          targets: ${{ matrix.os }}
+          set: |
+            *.cache-from=type=gha,scope=${{ matrix.os }}${{ env.FAST && '-fast' || '' }}
+            *.cache-to=type=gha,scope=${{ matrix.os }}${{ env.FAST && '-fast' || '' }},mode=max
+      - run: ls -lh dist-tauri/${{ matrix.os }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: weboverlay-${{ matrix.os }}
+          path: dist-tauri/${{ matrix.os }}/*
+          if-no-files-found: error
+
+  # Tag push: attach the bundles to the GitHub release of that tag (created as a draft when the
+  # gh-release skill hasn't made it yet; notes then come from CHANGELOG.md through that skill).
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          merge-multiple: true
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --draft --verify-tag --title "$TAG" --notes ""
+          gh release upload "$TAG" dist/* --clobber
