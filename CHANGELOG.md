@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Vault: one login can be used on several sites (`Also on` field of the login form, one URL per line); it is matched and filled on each of them. See [Vault](docs/vault.md).
+- Home page: `Import…` accepts several config files at once.
 
 ## [0.2.14] - 2026-12-18
 
