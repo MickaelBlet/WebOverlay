@@ -63,8 +63,10 @@ jobs:
           path: dist-tauri/${{ matrix.os }}/*
           if-no-files-found: error
 
-  # Tag push: attach the bundles to the GitHub release of that tag (created as a draft when the
-  # gh-release skill hasn't made it yet; notes then come from CHANGELOG.md through that skill).
+  # Tag push or manual run on a tag: attach the bundles to the GitHub release of that tag (created
+  # as a draft when the gh-release skill hasn't made it yet; notes then come from CHANGELOG.md
+  # through that skill). Push the tag on its own: pushed together with its branch
+  # (`git push origin main vX.Y.Z`), the tag started no run.
   release:
     if: startsWith(github.ref, 'refs/tags/v')
     needs: build
@@ -74,6 +76,8 @@ jobs:
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
+          # Only the bundles: bake-action also uploads its build records (*.dockerbuild).
+          pattern: weboverlay-*
           path: dist
           merge-multiple: true
       - env:

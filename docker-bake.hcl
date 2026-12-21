@@ -12,6 +12,9 @@ target "_common" {
   dockerfile = "Dockerfile"
   platforms  = ["linux/amd64"]
   args       = { FAST = FAST }
+  # No provenance attestation: with a local exporter it lands as provenance.json next to the
+  # bundles (buildx adds it by default in GitHub Actions).
+  attest = ["type=provenance,disabled=true"]
 }
 
 target "linux" {
