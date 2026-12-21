@@ -91,5 +91,5 @@ Tiles show the app `icon` from the config, else the app favicon: the last one se
   a commented example of every key unless it exists, then opened in the [editor](editor.md). These
   configs are stored in `<local data dir>/weboverlay/configs.json`; `Forget` removes one from the
   list (the file is kept).
-- **Import…** (import button at the bottom right, left of `+`): native open dialog; adds an existing
-  config file to the list (same list as `New config…`, the file stays where it is).
+- **Import…** (import button at the bottom right, left of `+`): native open dialog; adds existing
+  config files to the list (several can be selected at once) (same list as `New config…`, the file stays where it is).

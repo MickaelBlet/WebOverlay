@@ -315,7 +315,7 @@
     <div id="grid"></div><div id="note"></div>
   </main>
   <div id="fab">
-    <button id="import-btn" title="Import config… (add an existing config file)" aria-label="Import config…">
+    <button id="import-btn" title="Import configs… (add existing config files)" aria-label="Import configs…">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11m-4-4 4 4 4-4M5 15v4h14v-4"/></svg>
     </button>
     <button id="new-btn" class="primary" title="New config… (create a config file and open it in the editor)" aria-label="New config…">
@@ -773,8 +773,9 @@
 
   async function importConfig() {
     try {
-      const path = await invoke("launcher_import");
-      if (path) setMessage(`Added ${path}`, "ok");
+      const paths = await invoke("launcher_import");
+      if (paths.length === 1) setMessage(`Added ${paths[0]}`, "ok");
+      else if (paths.length) setMessage(`Added ${paths.length} configs`, "ok");
       refresh();
     } catch (e) {
       setMessage(String(e), "error");

@@ -587,11 +587,24 @@ pub fn launcher_edit(webview: Webview, config: PathBuf) -> Result<(), String> {
     spawn_editor(config)
 }
 
-/// Asks for a config path with a native dialog ("save as" of suggested file name `save`, else
-/// "open"). Returns the absolute path, `None` when the dialog is cancelled.
-pub async fn pick_config(webview: &Webview, save: Option<&str>) -> Result<Option<PathBuf>, String> {
+/// Asks for a config path with a native "save as" dialog (suggested file name `save`).
+/// Returns the absolute path, `None` when the dialog is cancelled.
+pub async fn pick_config(webview: &Webview, save: &str) -> Result<Option<PathBuf>, String> {
+    Ok(pick(webview, Some(save.to_owned()))
+        .await?
+        .into_iter()
+        .next())
+}
+
+/// Asks for existing config files with a native "open" dialog (several can be selected).
+/// Empty when the dialog is cancelled.
+pub async fn pick_configs(webview: &Webview) -> Result<Vec<PathBuf>, String> {
+    pick(webview, None).await
+}
+
+/// Shared by `pick_config` (`save` = suggested file name) and `pick_configs`; absolute paths.
+async fn pick(webview: &Webview, save: Option<String>) -> Result<Vec<PathBuf>, String> {
     let window = webview.window();
-    let save = save.map(str::to_owned);
     let start = config::user_path()
         .ok()
         .and_then(|p| p.parent().map(Path::to_path_buf));
@@ -605,15 +618,17 @@ pub async fn pick_config(webview: &Webview, save: Option<&str>) -> Result<Option
             if let Some(dir) = start {
                 dialog = dialog.set_directory(dir);
             }
-            let picked = if let Some(name) = save {
-                Box::pin(
-                    dialog
-                        .set_title("New config")
-                        .set_file_name(name)
-                        .save_file(),
-                ) as std::pin::Pin<Box<dyn std::future::Future<Output = _> + Send>>
+            type Picked = std::pin::Pin<
+                Box<dyn std::future::Future<Output = Option<Vec<rfd::FileHandle>>> + Send>,
+            >;
+            let picked: Picked = if let Some(name) = save {
+                let save = dialog
+                    .set_title("New config")
+                    .set_file_name(name)
+                    .save_file();
+                Box::pin(async move { save.await.map(|f| vec![f]) })
             } else {
-                Box::pin(dialog.set_title("Import config").pick_file())
+                Box::pin(dialog.set_title("Import configs").pick_files())
             };
             std::thread::spawn(move || {
                 let _ = tx.send(tauri::async_runtime::block_on(picked));
@@ -624,8 +639,10 @@ pub async fn pick_config(webview: &Webview, save: Option<&str>) -> Result<Option
         .await
         .map_err(|e| e.to_string())?;
     picked
+        .unwrap_or_default()
+        .iter()
         .map(|p| std::path::absolute(p.path()).map_err(|e| e.to_string()))
-        .transpose()
+        .collect()
 }
 
 /// Puts `path` first in the added configs (`configs.json`).
@@ -643,7 +660,7 @@ pub fn add_to_list(path: &Path) -> Result<(), String> {
 #[tauri::command]
 pub async fn launcher_create(webview: Webview) -> Result<Option<PathBuf>, String> {
     check_caller(&webview)?;
-    let Some(path) = pick_config(&webview, Some("config.toml")).await? else {
+    let Some(path) = pick_config(&webview, "config.toml").await? else {
         return Ok(None);
     };
     create_config(&path)?;
@@ -653,21 +670,24 @@ pub async fn launcher_create(webview: Webview) -> Result<Option<PathBuf>, String
     Ok(Some(path))
 }
 
-/// Asks for an existing config file with a native "open" dialog and adds it to the launcher
-/// (the file is left in place, an invalid config is listed with its error).
-/// Returns `None` when the dialog is cancelled.
+/// Asks for existing config files with a native "open" dialog (several can be selected) and adds
+/// them to the launcher (the files are left in place, an invalid config is listed with its error).
+/// Returns the added paths (empty when the dialog is cancelled).
 #[tauri::command]
-pub async fn launcher_import(webview: Webview) -> Result<Option<PathBuf>, String> {
+pub async fn launcher_import(webview: Webview) -> Result<Vec<PathBuf>, String> {
     check_caller(&webview)?;
-    let Some(path) = pick_config(&webview, None).await? else {
-        return Ok(None);
-    };
-    if !path.is_file() {
+    let paths = pick_configs(&webview).await?;
+    if let Some(path) = paths.iter().find(|p| !p.is_file()) {
         return Err(format!("{} is not a file", path.display()));
     }
-    add_to_list(&path)?;
-    browser::refresh_bookmarks_later(webview.app_handle());
-    Ok(Some(path))
+    // Reversed: each one is put first, so the list keeps the picked order.
+    for path in paths.iter().rev() {
+        add_to_list(path)?;
+    }
+    if !paths.is_empty() {
+        browser::refresh_bookmarks_later(webview.app_handle());
+    }
+    Ok(paths)
 }
 
 /// Removes an added config from the launcher (the file is kept).

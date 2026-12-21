@@ -159,7 +159,7 @@ async fn save_app(
     let handle = header_view.app_handle();
     let name = launcher::app_name(&url);
     let file_name = format!("{name}.toml");
-    let Some(path) = launcher::pick_config(header_view, Some(&file_name)).await? else {
+    let Some(path) = launcher::pick_config(header_view, &file_name).await? else {
         return Ok(());
     };
     // The save dialog asked before replacing an existing file.
